@@ -227,9 +227,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  /* =========================================================================
-     Abas
-     ========================================================================= */
+  /* 
+  =========================================================================
+    Abas
+  ========================================================================= 
+  */
 
   let previewTerm = null;
   let previewFit = null;
@@ -257,9 +259,11 @@ document.addEventListener('DOMContentLoaded', () => {
   tabTerminal.addEventListener('click', () => showTab('terminal'));
   tabOptions.addEventListener('click', () => showTab('options'));
 
-  /* =========================================================================
-     Preferências
-     ========================================================================= */
+  /* 
+  =========================================================================
+  Preferências
+  ========================================================================= 
+  */
 
   // Famílias oferecidas. Os valores precisam passar pela validação do
   // settings-store, que aceita apenas caracteres de nome de fonte.
