@@ -71,6 +71,8 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" id="tabTerminal" role="tab" aria-selected="true"
               aria-controls="panelTerminal">Terminal</button>
+      <button class="tab" id="tabTunnels" role="tab" aria-selected="false"
+              aria-controls="panelTunnels">Túneis <span class="tab-badge hidden" id="tunnelBadge"></span></button>
       <button class="tab" id="tabOptions" role="tab" aria-selected="false"
               aria-controls="panelOptions">Options</button>
     </nav>
@@ -80,7 +82,56 @@
       <div class="terminal-wrapper" id="terminalContainer"></div>
     </main>
 
-    <!-- Painel 2: preferências -->
+    <!-- Painel 2: túneis (port forwarding local, equivalente ao ssh -L) -->
+    <main class="panel hidden" id="panelTunnels" role="tabpanel" aria-labelledby="tabTunnels">
+      <div class="options">
+
+        <section class="opt-section">
+          <h2 class="opt-title">Novo túnel</h2>
+
+          <form class="tunnel-form" id="tunnelForm" novalidate>
+            <label class="tunnel-field">
+              <span class="opt-label">Porta local</span>
+              <input type="number" class="opt-input opt-input-num" id="tunnelLocalPort"
+                     min="1024" max="65535" value="5433" required>
+            </label>
+
+            <span class="tunnel-arrow" aria-hidden="true">→</span>
+
+            <label class="tunnel-field tunnel-field-host">
+              <span class="opt-label">Destino (visto pelo servidor)</span>
+              <input type="text" class="opt-input" id="tunnelRemoteHost"
+                     value="127.0.0.1" spellcheck="false" autocomplete="off" required>
+            </label>
+
+            <label class="tunnel-field">
+              <span class="opt-label">Porta</span>
+              <input type="number" class="opt-input opt-input-num" id="tunnelRemotePort"
+                     min="1" max="65535" value="5432" required>
+            </label>
+
+            <button type="submit" class="btn primary" id="btnStartTunnel">Abrir túnel</button>
+          </form>
+
+          <p class="tunnel-message hidden" id="tunnelMessage" role="alert"></p>
+
+          <p class="opt-note">
+            Conexões em <code>127.0.0.1:&lt;porta local&gt;</code> nesta máquina saem do
+            servidor SSH em direção ao destino. <code>127.0.0.1</code> como destino é o
+            próprio servidor. O túnel escuta apenas nesta máquina e fecha junto com a sessão.
+          </p>
+        </section>
+
+        <section class="opt-section">
+          <h2 class="opt-title">Túneis ativos</h2>
+          <p class="tunnel-empty" id="tunnelEmpty">Nenhum túnel aberto.</p>
+          <ul class="tunnel-list" id="tunnelList"></ul>
+        </section>
+
+      </div>
+    </main>
+
+    <!-- Painel 3: preferências -->
     <main class="panel hidden" id="panelOptions" role="tabpanel" aria-labelledby="tabOptions">
       <div class="options">
 

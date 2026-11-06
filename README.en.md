@@ -8,7 +8,7 @@ architecture standard to Electron-based terminals such as the VS Code terminal,
 Hyper and Tabby.
 
 > **Status:** study prototype, not production software.
-> See [Known limitations](#7-known-limitations) before pointing it at a server
+> See [Known limitations](#8-known-limitations) before pointing it at a server
 > you care about.
 
 ## Why I built it
@@ -102,9 +102,11 @@ sequenceDiagram
 | `src/main/main.js` | Electron lifecycle, `ipcMain` handlers, forwards `SshService` events to the window |
 | `src/main/ssh-service.js` | `EventEmitter` wrapper over `ssh2`: host verification, connect, authenticate, allocate PTY, resize, teardown |
 | `src/main/known-hosts.js` | OpenSSH-format fingerprinting and persistence of accepted host identities. Electron-free by design, so it is testable outside the app |
+| `src/main/port-forwarder.js` | Local tunnels (`ssh -L`): a TCP server on `127.0.0.1` and one `direct-tcpip` channel per accepted connection, over the authenticated session. Validates renderer input and turns protocol failures into actionable messages. Takes the SSH client by injection, so it is testable without a server |
+| `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
 | `src/preload/preload.js` | The security boundary — exposes only `window.terminalAPI` via `contextBridge` |
-| `src/renderer/index.html` | Connection form, tabs, terminal container, preferences panel, host key confirmation dialog |
+| `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, preferences panel, host key confirmation dialog |
 | `src/renderer/renderer.js` | xterm.js setup, `FitAddon`, input capture, status handling |
 | `src/renderer/style.css` | Dark terminal styling |
 
@@ -165,6 +167,14 @@ In `known-hosts.json` inside the app's data directory
 file plus `rename` — so a failure mid-write cannot leave the store corrupted. An
 unreadable JSON file does not block connecting: the store starts empty, which
 makes the host unknown and requires confirmation.
+
+Host names are normalized before becoming a key: lowercase, no trailing dot.
+`Server.com.` and `server.com` are the same host — without this, connecting under
+another spelling would make a changed key look like a "new host", needing a
+single click, instead of raising the changed-key alert. Older files are migrated
+on read; if two spellings hold different keys, the host is marked as a conflict
+and every connection is refused until the identity is removed and confirmed
+again.
 
 ### A `hostVerifier` trap worth knowing
 
@@ -229,6 +239,47 @@ than the equivalent in `script-src`.
 > that it stops appearing once the app is packaged, which is true — but it is only
 > the warning that goes away, not the risk.
 
+### The window only shows the app
+
+CSP and `contextIsolation` protect the code *of* `index.html`. What was missing
+was stopping **another document** from taking over the window: the preload
+exposes `window.terminalAPI` to any page loaded in it. Before this fix, sending
+the window to any `.html` file — dragging the file onto the window is enough —
+gave that page all 21 bridge methods. Reproduced: the page sent a command into
+the live SSH session and the server received it.
+
+The defences live in `src/main/security.js` and apply to every `webContents` in
+the app (`app.on('web-contents-created')`):
+
+| Defence | Blocks |
+| --- | --- |
+| `will-navigate` / `will-redirect` cancelled | Links, `location.href`, forms and files dropped onto the window |
+| `setWindowOpenHandler` → `deny` | `window.open` and `target` links, including xterm.js's default hyperlink handler |
+| `will-attach-webview` cancelled | `<webview>`, already disabled by default |
+| `setPermissionRequestHandler` → deny all | Camera, microphone, notifications, clipboard reads |
+| IPC accepted only from the main frame at the app's URL (`event.senderFrame`) | Second layer: even if a foreign document reached the window, the bridge would ignore it |
+| `sendToRenderer` checks the window's URL | Terminal output and tunnel events never go to another document |
+
+These are items 5, 13, 14 and 17 of the
+[Electron security checklist](https://www.electronjs.org/docs/latest/tutorial/security).
+
+### Links in the terminal
+
+The server can print hyperlinks (the OSC 8 sequence) whose visible text and
+destination differ. xterm.js's default handler would open them in a window of the
+app itself. Here a click goes to the main process, which:
+
+1. accepts only `http:` and `https:` — `file:`, `javascript:` and protocols
+   registered by other programs (`ms-msdt:`, `vscode:`...) are refused;
+2. refuses URLs with embedded credentials (`https://bank.com@malicious.com`
+   opens `malicious.com`);
+3. shows the real URL in a native confirmation;
+4. opens it in the system browser with `shell.openExternal`.
+
+`npm run test:electron` opens the real app in a hidden window and repeats the
+attacks: navigation, `location.replace`, `window.open` and permission requests.
+Each one must fail.
+
 ---
 
 ## 5. Preferences panel
@@ -276,7 +327,81 @@ hidden container.
 
 ---
 
-## 6. Running it
+## 6. Local port forwarding (tunnels)
+
+The **Túneis** tab does what `ssh -L` does: a port on this machine leads to a
+destination the **server** can reach, through the SSH session that is already
+open.
+
+The typical case is a database that, correctly, is not exposed to the internet.
+The PostgreSQL on a VPS listens only on `127.0.0.1` there, and the firewall
+allows nothing but port 22. With a `5433 → 127.0.0.1:5432` tunnel, DBeaver or
+`psql` on this machine connect to `127.0.0.1:5433` as if the database were
+local:
+
+```
+This machine                                        Server
+┌──────────────────────┐                         ┌───────────────────────────┐
+│ psql / DBeaver       │                         │                           │
+│   → 127.0.0.1:5433 ──┼── SSH session (port 22) ┼→ sshd → 127.0.0.1:5432    │
+│   (tunnel listens)   │   all of it encrypted   │          (PostgreSQL)     │
+└──────────────────────┘                         └───────────────────────────┘
+```
+
+The destination is resolved **from the server's point of view**: `127.0.0.1`
+there is the server itself, and it can also be another machine on the server's
+private network (the SSH server acting as a bastion).
+
+### How it works
+
+Each tunnel is a local TCP server (`net.createServer`). For every accepted
+connection, `PortForwarder` opens a `direct-tcpip` channel (RFC 4254, section
+7.2) on the existing session with `client.forwardOut()` and joins both sides
+with `pipe()`. Eight pooled DBeaver connections are eight channels multiplexed
+over one SSH connection, with no extra logins.
+
+### Decisions
+
+| Decision | Why |
+| --- | --- |
+| **Always** listens on `127.0.0.1`, with no UI option to change it | On `0.0.0.0`, any machine on the local network (café Wi-Fi, office LAN) could use the user's SSH session with no credentials at all. It is also OpenSSH's default |
+| The renderer sends only local port, destination host and destination port | Validation and the bind address are decided in the main process. Even a compromised renderer cannot open a port to the network — the same reasoning as the CSP in section 4 |
+| Tunnels only after authentication | The forwarder receives the client on `ready`: no tunnel ever uses a session whose host identity has not been verified |
+| Session gone, tunnels gone | Disconnecting, a network error or the server ending the session closes every listener and connection. No port is left listening with no session behind it |
+| One failed connection does not kill the tunnel | If the destination refuses (database stopped), only that socket closes, with the cause shown. The next attempt reuses the tunnel |
+| `pipe()` in both directions | Backpressure: when one side is slow (a big `SELECT` to a slow client), the other is paused instead of buffering in memory |
+| `allowHalfOpen: true` on the local server | A client that finishes sending (half-close) still needs to receive the reply. Without it Node closes both directions on the first FIN and the reply is lost — caught by the tests |
+| Translated errors | `EADDRINUSE` becomes "port 5432 is already in use, try 5433"; protocol refusal codes become the likely cause (`AllowTcpForwarding` disabled, service down at the destination) |
+| No traffic in logs | The UI only receives connection and byte counts. The traffic may carry database rows and passwords |
+
+Tunnel events are not written to the terminal: with a live session, local text
+in the middle of remote output would corrupt full-screen programs such as `vim`.
+A counter on the tab shows how many tunnels are open.
+
+### Tests
+
+`test/port-forwarder.test.js` uses a fake SSH client whose `forwardOut` connects
+straight to an echo server. It covers validation, 8 MiB passing through with a
+matching sha256, 12 concurrent connections, data sent before the channel opens,
+the port refusing connections on the machine's network interface, an isolated
+channel failure, a busy port, and the port being released on close.
+
+`test/port-forwarder.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`)
+and connects with the real `SshService` — handshake, host verification and
+authentication included. It covers traffic over real `direct-tcpip` channels,
+multiplexing, both protocol refusal codes, and tunnels closing when the
+connection drops.
+
+To check by hand against a real server:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U <user> <database>
+netstat -an | findstr 5433      # Windows: must show 127.0.0.1:5433, never 0.0.0.0:5433
+```
+
+---
+
+## 7. Running it
 
 Requires Node.js 18+.
 
@@ -288,7 +413,8 @@ npm start
 ```
 
 ```bash
-npm test     # host verification and preference validation
+npm test               # host verification, preferences, security and tunnels (includes a real in-memory SSH server)
+npm run test:electron  # opens the app in a hidden window and tries to navigate, open windows and request permissions
 ```
 
 Fill in host, port, username and password, then click **Connect**. On the first
@@ -318,25 +444,35 @@ They exist to compile `cpu-features`, which is optional.
 
 ---
 
-## 7. Known limitations
+## 8. Known limitations
 
 Documented deliberately — this is a prototype, and these are the gaps between it
 and a real client:
 
 - **No passphrase support** for encrypted private keys: the `passphrase` option
   is not wired through to `ssh2` yet.
-- **Credentials stay in memory** for the lifetime of the connection and are not
-  zeroed after authentication.
+- **Credentials stay in memory** in the main process for the lifetime of the
+  connection (`ssh2` keeps its config). In the renderer, the password field is
+  cleared as soon as the session opens.
+- **Tunnels accept any program on this machine**, just like `ssh -L`. That
+  includes the browser: when forwarding a web UI (a Proxmox panel, say), a
+  malicious site open in the browser can try to reach it via `127.0.0.1` (DNS
+  rebinding). Close the tunnel when you are not using it.
 - **`cpu-features` is not compiled.** It is an optional native dependency of
   `ssh2` and needs `node-gyp`. `ssh2` works without it, falling back to its pure
   JavaScript path.
-- **No session persistence**, saved profiles, tabs, SFTP or port forwarding.
-- **Partial test coverage.** `npm test` covers host identity verification and
-  preference validation, both in plain Node. The UI is verified by hand.
+- **No session persistence**, saved profiles, tabs or SFTP. Tunnels last for
+  the current session only and are not saved.
+- **Local forwarding only.** Remote (`ssh -R`) and dynamic/SOCKS (`ssh -D`)
+  forwarding are not implemented.
+- **Partial test coverage.** `npm test` covers host identity verification,
+  preference validation, the security rules and tunnels, in plain Node.
+  `npm run test:electron` covers the window restrictions in the real app. The
+  rest of the UI is verified by hand.
 
 ---
 
-## 8. Things I learned
+## 9. Things I learned
 
 **PTY allocation is not optional.** Without `client.shell({ term: 'xterm-256color' })`
 you get a stream, but no job control, no line editing and no colours — full-screen
@@ -359,7 +495,7 @@ reason an encrypted session is also a session with the right machine.
 
 ---
 
-## 9. Built with
+## 10. Built with
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·

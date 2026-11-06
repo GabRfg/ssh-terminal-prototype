@@ -502,6 +502,158 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
+   Painel de túneis (port forwarding)
+   --------------------------------------------------------------------------- */
+
+.tab-badge {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background-color: #50fa7b;
+  color: #1e1f29;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.tab-badge.hidden {
+  display: none;
+}
+
+.tunnel-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.tunnel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tunnel-field .opt-input {
+  min-width: 0;
+}
+
+.tunnel-field-host {
+  flex: 1;
+  min-width: 180px;
+}
+
+.tunnel-field-host .opt-input {
+  width: 100%;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+}
+
+.tunnel-form .opt-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tunnel-arrow {
+  color: #6272a4;
+  font-size: 14px;
+  padding-bottom: 6px;
+}
+
+.tunnel-message {
+  margin-top: 10px;
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  border-left: 3px solid;
+}
+
+.tunnel-message.hidden {
+  display: none;
+}
+
+.tunnel-message.error {
+  color: #ffb3b3;
+  background-color: rgba(255, 85, 85, 0.08);
+  border-color: #ff5555;
+}
+
+.tunnel-message.info {
+  color: #abb2bf;
+  background-color: rgba(98, 114, 164, 0.12);
+  border-color: #6272a4;
+}
+
+.opt-note code {
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  color: #abb2bf;
+}
+
+.tunnel-empty {
+  font-size: 12px;
+  color: #6272a4;
+}
+
+.tunnel-empty.hidden {
+  display: none;
+}
+
+.tunnel-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tunnel-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  background-color: #21222c;
+  border: 1px solid #44475a;
+  border-left: 3px solid #50fa7b;
+  border-radius: 5px;
+}
+
+.tunnel-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tunnel-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  font-size: 13px;
+  color: #f8f8f2;
+}
+
+.tunnel-route .tunnel-arrow {
+  padding-bottom: 0;
+}
+
+.tunnel-endpoint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tunnel-stats {
+  font-size: 11px;
+  color: #6272a4;
+}
+
+.tunnel-error {
+  font-size: 11px;
+  color: #ff7979;
+}
+
+/* ---------------------------------------------------------------------------
    Diálogo de verificação da identidade do host
    --------------------------------------------------------------------------- */
 

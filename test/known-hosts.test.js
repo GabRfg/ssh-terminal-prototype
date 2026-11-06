@@ -157,6 +157,52 @@ console.log('formato igual ao ssh-keygen -lf ... OK');
     console.log('ordem: verifica antes de autenticar OK');
   }
 
+  // --- grafias diferentes do mesmo host sao o mesmo host -----------------
+  {
+    assert.strictEqual(KnownHostsStore.hostId('Servidor.COM.', 22), 'servidor.com:22');
+    assert.strictEqual(KnownHostsStore.hostId('  srv ', 2222), 'srv:2222');
+    assert.strictEqual(KnownHostsStore.hostId('::1', 22), '::1:22', 'IPv6 preservado');
+
+    // Registrado como "srv", conectando como "SRV." com OUTRA chave: tem que
+    // ser alerta de chave alterada, nao prompt de host novo.
+    const svc = new SshService(new KnownHostsStore(path.join(dir, 'case.json')));
+    svc.once('host-key-prompt', () => svc.resolveHostKeyPrompt(true));
+    assert.strictEqual(await svc._verifyHostKey('srv', 22, keyA, svc.epoch), true);
+
+    let prompted = false;
+    let changed = null;
+    svc.on('host-key-prompt', () => { prompted = true; });
+    svc.on('host-key-changed', (i) => { changed = i; });
+    svc.on('error', () => {});
+    assert.strictEqual(await svc._verifyHostKey('SRV.', 22, keyB, svc.epoch), false);
+    assert.strictEqual(prompted, false, 'sem prompt de primeiro contato');
+    assert.strictEqual(changed && changed.hostId, 'srv:22', 'alerta de chave alterada');
+    console.log('maiusculas/ponto final ........... mesmo host');
+  }
+
+  // --- arquivo antigo com chaves em maiusculas e migrado na leitura -------
+  {
+    const old = path.join(dir, 'old.json');
+    fs.writeFileSync(old, JSON.stringify({ version: 1, hosts: { 'Srv.Local:22': { keyType: 'ssh-ed25519', fingerprint: fpA } } }));
+    assert.strictEqual((await new KnownHostsStore(old).get('srv.local:22')).fingerprint, fpA);
+
+    // Duas grafias com chaves DIFERENTES: nenhuma confere, conexao recusada.
+    const conflict = path.join(dir, 'conflict.json');
+    fs.writeFileSync(conflict, JSON.stringify({ version: 1, hosts: {
+      'srv:22': { keyType: 'ssh-ed25519', fingerprint: fpA },
+      'SRV:22': { keyType: 'ssh-ed25519', fingerprint: fingerprintFromKey(keyB) },
+    } }));
+    const svc = new SshService(new KnownHostsStore(conflict));
+    let prompted = false;
+    svc.on('host-key-prompt', () => { prompted = true; });
+    svc.on('host-key-changed', () => {});
+    svc.on('error', () => {});
+    assert.strictEqual(await svc._verifyHostKey('srv', 22, keyA, svc.epoch), false, 'chave A recusada');
+    assert.strictEqual(await svc._verifyHostKey('srv', 22, keyB, svc.epoch), false, 'chave B recusada');
+    assert.strictEqual(prompted, false, 'conflito nunca vira host novo');
+    console.log('migracao e conflito de grafias ... OK');
+  }
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('\nTodos os casos passaram.');
 })().catch((e) => { console.error('FALHOU:', e.message); process.exit(1); });

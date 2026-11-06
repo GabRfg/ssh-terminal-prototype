@@ -35,10 +35,28 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
 
+  // Túneis (port forwarding local). startTunnel devolve { ok, tunnel } ou
+  // { ok: false, error }. Não há como escolher o endereço de escuta daqui.
+  startTunnel: (rule) => ipcRenderer.invoke('tunnel:start', {
+    localPort: rule.localPort,
+    remoteHost: rule.remoteHost,
+    remotePort: rule.remotePort,
+  }),
+  stopTunnel: (id) => ipcRenderer.invoke('tunnel:stop', id),
+  listTunnels: () => ipcRenderer.invoke('tunnel:list'),
+
+  // Link clicado no terminal. O processo principal valida o protocolo, pede
+  // confirmação nativa e abre no navegador do sistema — nunca numa janela do app.
+  openLink: (url) => ipcRenderer.invoke('shell:open-link', String(url)),
+
   // Listeners de eventos vindos do Main
   onIncomingData: (callback) => subscribe('ssh:incoming-data', callback),
   onStatusChange: (callback) => subscribe('ssh:status-change', callback),
   onError: (callback) => subscribe('ssh:error', callback),
   onHostKeyPrompt: (callback) => subscribe('ssh:host-key-prompt', callback),
   onHostKeyChanged: (callback) => subscribe('ssh:host-key-changed', callback),
+  onTunnelOpened: (callback) => subscribe('tunnel:opened', callback),
+  onTunnelUpdate: (callback) => subscribe('tunnel:update', callback),
+  onTunnelError: (callback) => subscribe('tunnel:error', callback),
+  onTunnelClosed: (callback) => subscribe('tunnel:closed', callback),
 });

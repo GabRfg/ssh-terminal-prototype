@@ -9,13 +9,17 @@ const { fingerprintFromKey, keyTypeFromKey, KnownHostsStore } = require('./known
 class SshService extends EventEmitter {
   /**
    * @param {KnownHostsStore} knownHosts - Store de identidades de host já aceitas
+   * @param {import('./port-forwarder').PortForwarder} [portForwarder] - Túneis
+   *        que usam esta sessão. Recebe o cliente quando a autenticação termina
+   *        e é encerrado junto com a conexão.
    */
-  constructor(knownHosts) {
+  constructor(knownHosts, portForwarder = null) {
     super();
     this.client = null;
     this.stream = null;
     this.isConnected = false;
     this.knownHosts = knownHosts;
+    this.portForwarder = portForwarder;
 
     // Promise pendente enquanto o usuário decide sobre uma chave desconhecida.
     this.pendingHostKey = null;
@@ -50,11 +54,18 @@ class SshService extends EventEmitter {
     const port = parseInt(config.port, 10) || 22;
     const epoch = ++this.epoch;
 
-    this.client = new Client();
+    const client = new Client();
+    this.client = client;
     this.emit('status', { status: 'connecting', message: `Conectando a ${config.host}:${port}...` });
 
     this.client.on('ready', () => {
       this.isConnected = true;
+
+      // Só depois de autenticado: túneis nunca usam uma sessão cuja
+      // identidade de host ainda não foi verificada.
+      if (this.portForwarder) {
+        this.portForwarder.attach(client);
+      }
       this.emit('status', { status: 'authenticated', message: 'Autenticado com sucesso. Abrindo shell PTY...' });
 
       const ptyOptions = {
@@ -92,6 +103,13 @@ class SshService extends EventEmitter {
     });
 
     this.client.on('close', () => {
+      // A conexão caiu por qualquer motivo: nenhuma porta local pode continuar
+      // escutando sem sessão por trás. Passar o cliente faz o forwarder
+      // ignorar o aviso atrasado de uma conexão anterior.
+      if (this.portForwarder) {
+        this.portForwarder.detach(client);
+      }
+
       if (this.isConnected) {
         this.isConnected = false;
         this.emit('status', { status: 'disconnected', message: 'Conexão SSH encerrada.' });
@@ -286,6 +304,12 @@ class SshService extends EventEmitter {
   disconnect() {
     // Invalida qualquer verificação de host em andamento desta sessão.
     this.epoch++;
+
+    // Fecha os túneis antes da conexão, para que nenhuma conexão local nova
+    // seja aceita numa sessão que está terminando.
+    if (this.portForwarder) {
+      this.portForwarder.detach(this.client);
+    }
 
     // Um prompt aberto precisa ser resolvido, ou o handshake fica suspenso
     // esperando uma Promise que nunca se completa.

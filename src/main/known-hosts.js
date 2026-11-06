@@ -67,9 +67,28 @@ class KnownHostsStore {
   /**
    * Monta o identificador do host. A porta entra na chave porque o mesmo
    * endereço em portas diferentes pode ser outra máquina.
+   *
+   * Nomes DNS não diferenciam maiúsculas e aceitam um ponto final opcional:
+   * `Servidor.com.` e `servidor.com` são o mesmo host. Sem normalizar, cada
+   * grafia vira uma entrada separada e uma chave trocada passaria como "host
+   * novo" — o usuário veria o prompt de primeiro contato em vez do alerta
+   * de chave alterada.
    */
   static hostId(host, port) {
-    return `${host}:${port}`;
+    return `${KnownHostsStore.normalizeHost(host)}:${port}`;
+  }
+
+  static normalizeHost(host) {
+    return String(host).trim().toLowerCase().replace(/\.$/, '');
+  }
+
+  /** Reaplica a normalização a uma chave já gravada ("Host.com:22"). */
+  static normalizeHostId(hostId) {
+    const sep = String(hostId).lastIndexOf(':');
+    if (sep <= 0) {
+      return KnownHostsStore.normalizeHost(hostId);
+    }
+    return `${KnownHostsStore.normalizeHost(hostId.slice(0, sep))}${hostId.slice(sep)}`;
   }
 
   async _load() {
@@ -80,10 +99,30 @@ class KnownHostsStore {
     try {
       const raw = await fs.readFile(this.filePath, 'utf-8');
       const parsed = JSON.parse(raw);
-      this.cache = {
-        version: parsed.version || 1,
-        hosts: parsed.hosts && typeof parsed.hosts === 'object' ? parsed.hosts : {},
-      };
+      const stored = parsed.hosts && typeof parsed.hosts === 'object' ? parsed.hosts : {};
+
+      // Arquivos gravados antes da normalização podem ter chaves com
+      // maiúsculas. Elas são migradas na leitura. Se duas grafias do mesmo
+      // host guardam impressões digitais DIFERENTES, não há como saber qual
+      // é a legítima: o host fica marcado como conflito, que não confere com
+      // chave nenhuma. A conexão é recusada com o alerta de chave alterada —
+      // e não tratada como host novo, o que pediria só um clique para aceitar.
+      const hosts = {};
+      for (const [key, entry] of Object.entries(stored)) {
+        const id = KnownHostsStore.normalizeHostId(key);
+        if (!hosts[id]) {
+          hosts[id] = entry;
+        } else if (hosts[id].fingerprint !== entry.fingerprint) {
+          console.warn(`known-hosts: identidades divergentes para ${id}; conexões serão recusadas.`);
+          hosts[id] = {
+            keyType: entry.keyType,
+            fingerprint: 'CONFLITO (grafias do host com chaves diferentes; remova a identidade e confirme de novo)',
+            addedAt: entry.addedAt,
+          };
+        }
+      }
+
+      this.cache = { version: parsed.version || 1, hosts };
     } catch (err) {
       // Arquivo ausente na primeira execução é esperado. JSON corrompido não
       // deve impedir a conexão: parte de um store vazio, o que faz o host ser

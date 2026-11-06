@@ -8,7 +8,7 @@ arquitetura desacoplada padrão de clientes de terminal baseados em Electron
 (como VS Code Terminal, Hyper e Tabby).
 
 > **Status:** protótipo de estudo, não software de produção.
-> Veja [Limitações conhecidas](#7-limitações-conhecidas) antes de usar contra
+> Veja [Limitações conhecidas](#8-limitações-conhecidas) antes de usar contra
 > qualquer servidor que importe.
 
 ## Intuito
@@ -111,6 +111,18 @@ sequenceDiagram
   - Sem dependência do Electron de propósito: recebe o caminho do arquivo por
     parâmetro, o que o torna testável fora do app.
 
+- **`src/main/port-forwarder.js`**:
+  - Túneis locais (`ssh -L`): servidor TCP em `127.0.0.1` e um canal
+    `direct-tcpip` por conexão aceita, na sessão já autenticada.
+  - Valida as regras vindas do Renderer e traduz falhas do protocolo em
+    mensagens acionáveis. Recebe o cliente SSH por injeção, o que o torna
+    testável sem servidor.
+
+- **`src/main/security.js`**:
+  - Restrições da janela: sem navegação, sem janelas novas, sem webview, sem
+    permissões do navegador. Valida o remetente de cada mensagem IPC e os links
+    que vão para o navegador do sistema.
+
 - **`src/main/settings-store.js`**:
   - Preferências de aparência e comportamento do terminal: padrões, paletas
     prontas, validação e persistência.
@@ -124,8 +136,8 @@ sequenceDiagram
 
 - **`src/renderer/`**:
   - `index.html`: Layout da interface, inputs de conexão, abas, container do
-    terminal, painel de preferências e diálogo de confirmação da identidade do
-    host.
+    terminal, painel de túneis, painel de preferências e diálogo de confirmação
+    da identidade do host.
   - `renderer.js`: Gerenciamento do `xterm.js`, `FitAddon`, captura de entrada e
     renderização de saída.
   - `style.css`: Estilização escura de alta fidelidade para terminal.
@@ -188,6 +200,13 @@ arquivo temporário e `rename` — para que uma falha no meio da escrita não de
 o store corrompido. Um JSON ilegível não impede a conexão: o store parte vazio,
 o que faz o host ser tratado como desconhecido e exigir confirmação.
 
+O nome do host é normalizado antes de virar chave: minúsculas e sem ponto final.
+`Servidor.com.` e `servidor.com` são o mesmo host — sem isso, conectar por outra
+grafia faria uma chave trocada aparecer como "host novo", pedindo só um clique,
+em vez do alerta de chave alterada. Arquivos antigos são migrados na leitura; se
+duas grafias guardarem chaves diferentes, o host fica em conflito e toda
+conexão é recusada até a identidade ser removida e confirmada de novo.
+
 ### Uma armadilha do `hostVerifier`
 
 O `ssh2` chama o verificador assim:
@@ -249,6 +268,47 @@ código — bem menos grave que o equivalente em `script-src`.
 > informa que não aparece mais no app empacotado, o que é verdade — mas é só o
 > aviso que desaparece, não o risco.
 
+### A janela só mostra o app
+
+CSP e `contextIsolation` protegem o código *do* `index.html`. Faltava impedir que
+**outro documento** ocupasse a janela: o preload expõe `window.terminalAPI` a
+qualquer página carregada nela. Antes desta correção, levar a janela para um
+`.html` qualquer — arrastar o arquivo para a janela basta — dava a essa página
+os 21 métodos da ponte. Reproduzido: a página enviou um comando para a sessão
+SSH ativa e o servidor o recebeu.
+
+As defesas ficam em `src/main/security.js` e valem para todo `webContents` do
+app (`app.on('web-contents-created')`):
+
+| Defesa | Bloqueia |
+| --- | --- |
+| `will-navigate` / `will-redirect` cancelados | Links, `location.href`, formulários e arquivos arrastados para a janela |
+| `setWindowOpenHandler` → `deny` | `window.open` e links com `target`, inclusive o handler padrão de hyperlinks do xterm.js |
+| `will-attach-webview` cancelado | `<webview>`, que já vem desabilitado |
+| `setPermissionRequestHandler` → nega tudo | Câmera, microfone, notificações, leitura da área de transferência |
+| IPC só do frame principal com a URL do app (`event.senderFrame`) | Segunda camada: mesmo que um documento estranho chegue à janela, a ponte o ignora |
+| `sendToRenderer` confere a URL da janela | Saída do terminal e eventos de túnel nunca vão para outro documento |
+
+São os itens 5, 13, 14 e 17 do
+[checklist de segurança do Electron](https://www.electronjs.org/docs/latest/tutorial/security).
+
+### Links no terminal
+
+O servidor pode imprimir hyperlinks (sequência OSC 8) em que o texto visível e o
+destino são diferentes. O handler padrão do xterm.js os abriria numa janela do
+próprio app. Aqui o clique vai ao processo principal, que:
+
+1. aceita só `http:` e `https:` — `file:`, `javascript:` e protocolos registrados
+   por outros programas (`ms-msdt:`, `vscode:`...) são recusados;
+2. recusa URLs com credencial embutida (`https://banco.com.br@malicioso.com`
+   abre `malicioso.com`);
+3. mostra a URL real numa confirmação nativa;
+4. abre no navegador do sistema com `shell.openExternal`.
+
+`npm run test:electron` abre o app real numa janela oculta e repete os ataques:
+navegação, `location.replace`, `window.open` e pedidos de permissão. Cada um
+precisa falhar.
+
 ---
 
 ## 5. Painel de preferências
@@ -296,7 +356,79 @@ dentro de um container oculto.
 
 ---
 
-## 6. Como Executar
+## 6. Túneis (port forwarding local)
+
+A aba **Túneis** faz o mesmo que `ssh -L`: uma porta nesta máquina passa a levar
+até um destino que o **servidor** alcança, pela sessão SSH já aberta.
+
+O caso típico é um banco de dados que, corretamente, não está exposto à
+internet. O PostgreSQL de um VPS escuta só em `127.0.0.1` lá dentro e o firewall
+libera apenas a porta 22. Com o túnel `5433 → 127.0.0.1:5432`, o DBeaver ou o
+`psql` desta máquina conectam em `127.0.0.1:5433` como se o banco fosse local:
+
+```
+Esta máquina                                        Servidor
+┌──────────────────────┐                         ┌───────────────────────────┐
+│ psql / DBeaver       │                         │                           │
+│   → 127.0.0.1:5433 ──┼── sessão SSH (porta 22) ┼→ sshd → 127.0.0.1:5432    │
+│     (túnel escuta)   │   tudo criptografado    │          (PostgreSQL)     │
+└──────────────────────┘                         └───────────────────────────┘
+```
+
+O destino é resolvido **do ponto de vista do servidor**: `127.0.0.1` ali é o
+próprio servidor, e também pode ser outra máquina da rede privada dele (o
+servidor SSH funciona como bastion).
+
+### Como funciona
+
+Cada túnel é um servidor TCP local (`net.createServer`). Para cada conexão
+aceita, o `PortForwarder` abre um canal `direct-tcpip` (RFC 4254, seção 7.2) na
+sessão existente com `client.forwardOut()` e liga os dois lados com `pipe()`.
+Oito conexões do pool do DBeaver são oito canais multiplexados na mesma conexão
+SSH, sem nenhum login novo.
+
+### Decisões
+
+| Decisão | Por quê |
+| --- | --- |
+| Escuta **sempre** em `127.0.0.1`, sem opção na interface | Em `0.0.0.0`, qualquer máquina da rede local (Wi-Fi de café, rede do trabalho) usaria a sessão SSH do usuário sem credencial nenhuma. É também o padrão do OpenSSH |
+| O Renderer envia só porta local, host e porta de destino | Validação e endereço de escuta são decididos no processo principal. Mesmo um Renderer comprometido não abre uma porta para a rede — o mesmo raciocínio do CSP da seção 4 |
+| Túneis só depois da autenticação | O forwarder recebe o cliente no evento `ready`: nenhum túnel usa uma sessão cuja identidade de host não foi verificada |
+| A sessão caiu, os túneis caem | Desconectar, erro de rede ou servidor encerrando a sessão fecham todos os listeners e conexões. Nenhuma porta fica escutando sem sessão por trás |
+| Falha em uma conexão não derruba o túnel | Se o destino recusa (banco parado), só aquele socket fecha, com a causa na tela. A próxima tentativa usa o mesmo túnel |
+| `pipe()` nos dois sentidos | Backpressure: com um lado lento (um `SELECT` grande para um cliente lento), o outro é pausado em vez de acumular dados na memória |
+| `allowHalfOpen: true` no servidor local | Um cliente que termina de enviar (half-close) ainda precisa receber a resposta. Sem isso o Node fecha os dois sentidos no primeiro FIN e a resposta se perde — encontrado pelos testes |
+| Mensagens traduzidas | `EADDRINUSE` vira "a porta 5432 já está em uso, tente 5433"; os códigos de recusa do protocolo viram a causa provável (`AllowTcpForwarding` desligado, serviço parado no destino) |
+| Nenhum conteúdo em log | A interface recebe só contagem de conexões e bytes. O tráfego pode conter dados do banco e senhas |
+
+Os eventos de túnel não são escritos no terminal: com uma sessão ativa, texto
+local no meio da saída remota corromperia a tela de programas como `vim`. Um
+contador na aba mostra quantos túneis estão abertos.
+
+### Testes
+
+`test/port-forwarder.test.js` usa um cliente SSH falso, cujo `forwardOut` liga
+direto num servidor de eco. Cobre validação, 8 MiB atravessando com sha256
+conferido, 12 conexões simultâneas, dados enviados antes de o canal abrir, a
+porta recusando conexões pela interface de rede da máquina, falha de canal
+isolada, porta ocupada e liberação da porta ao fechar.
+
+`test/port-forwarder.ssh.test.js` sobe um servidor SSH em memória
+(`ssh2.Server`) e conecta com o `SshService` real — handshake, verificação de
+host e autenticação incluídos. Cobre tráfego por canais `direct-tcpip` de
+verdade, multiplexação, os dois códigos de recusa do protocolo e o fechamento
+dos túneis quando a conexão cai.
+
+Para conferir à mão contra um servidor real:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U <usuario> <banco>
+netstat -an | findstr 5433      # Windows: deve aparecer 127.0.0.1:5433, nunca 0.0.0.0:5433
+```
+
+---
+
+## 7. Como Executar
 
 Requer Node.js 18 ou superior.
 
@@ -307,7 +439,8 @@ npm start
 ```
 
 ```bash
-npm test     # verificação de host e validação de preferências
+npm test               # verificação de host, preferências, segurança e túneis (inclui SSH real em memória)
+npm run test:electron  # abre o app numa janela oculta e tenta navegar, abrir janelas e pedir permissões
 ```
 
 Preencha host, porta, usuário e senha e clique em **Conectar**. Na primeira
@@ -336,26 +469,35 @@ bloqueados. Servem para compilar o `cpu-features`, que é opcional.
 
 ---
 
-## 7. Limitações conhecidas
+## 8. Limitações conhecidas
 
 Documentadas de propósito — este é um protótipo, e abaixo está a distância entre
 ele e um cliente real:
 
 - **Sem suporte a passphrase** para chaves privadas criptografadas: falta repassar
   a opção `passphrase` ao `ssh2`.
-- **Credenciais permanecem em memória** durante a conexão e não são zeradas após
-  a autenticação.
+- **Credenciais permanecem em memória** no processo principal durante a conexão
+  (o `ssh2` guarda a configuração). No Renderer, o campo de senha é limpo assim
+  que a sessão abre.
+- **Túneis aceitam qualquer programa desta máquina**, como o `ssh -L`. Isso inclui
+  o navegador: ao encaminhar uma interface web (o painel do Proxmox, por
+  exemplo), um site malicioso aberto no navegador pode tentar alcançá-la via
+  `127.0.0.1` (DNS rebinding). Feche o túnel quando não estiver usando.
 - **`cpu-features` não compilado.** É dependência nativa opcional do `ssh2` e
   exige `node-gyp`. O `ssh2` funciona sem ela, usando o caminho em JavaScript
   puro.
-- **Sem persistência de sessões**, perfis salvos, abas, SFTP ou port forwarding.
+- **Sem persistência de sessões**, perfis salvos, abas ou SFTP. Os túneis valem
+  só para a sessão atual e não são salvos.
+- **Só forwarding local.** Remoto (`ssh -R`) e dinâmico/SOCKS (`ssh -D`) não
+  foram implementados.
 - **Cobertura de testes parcial.** `npm test` cobre a verificação de identidade
-  de host e a validação de preferências, ambos em Node puro. A interface é
-  verificada manualmente.
+  de host, a validação de preferências, as regras de segurança e os túneis, em
+  Node puro. `npm run test:electron` cobre as restrições da janela no app real.
+  O restante da interface é verificado manualmente.
 
 ---
 
-## 8. Construído com
+## 9. Construído com
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·

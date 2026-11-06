@@ -26,12 +26,26 @@ document.addEventListener('DOMContentLoaded', () => {
   // Abas e painéis
   const tabTerminal = document.getElementById('tabTerminal');
   const tabOptions = document.getElementById('tabOptions');
+  const tabTunnels = document.getElementById('tabTunnels');
   const panelTerminal = document.getElementById('panelTerminal');
   const panelOptions = document.getElementById('panelOptions');
+  const panelTunnels = document.getElementById('panelTunnels');
 
   // Inicialização do xterm.js. As opções de aparência chegam do processo
   // principal logo abaixo, em initSettings().
   const term = new Terminal({
+    // Hyperlinks (OSC 8) que o servidor imprime. O handler padrão do xterm
+    // abriria uma janela do próprio app com window.open(); aqui o clique vai
+    // para o processo principal, que só aceita http(s), mostra a URL real
+    // numa confirmação nativa e abre no navegador do sistema.
+    linkHandler: {
+      allowNonHttpProtocols: false,
+      activate: (_event, uri) => {
+        if (window.terminalAPI && window.terminalAPI.openLink) {
+          window.terminalAPI.openLink(uri);
+        }
+      },
+    },
     cursorBlink: true,
     fontFamily: '"Fira Code", "Cascadia Code", Consolas, monospace',
     fontSize: 14,
@@ -98,10 +112,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state === 'connected') {
       btnConnect.disabled = true;
       btnDisconnect.disabled = false;
+      setTunnelsAvailable(true);
       term.focus();
-    } else if (state === 'disconnected' || state === 'error' || state === 'hostkey-rejected') {
+    } else if (state === 'disconnected' || state === 'error' || state === 'hostkey-rejected' || state === 'closed') {
       btnConnect.disabled = false;
       btnDisconnect.disabled = true;
+      setTunnelsAvailable(false);
     } else if (state === 'connecting') {
       btnConnect.disabled = true;
       btnDisconnect.disabled = false;
@@ -189,6 +205,9 @@ document.addEventListener('DOMContentLoaded', () => {
       updateStatus(info.status, info.message);
 
       if (info.status === 'connected') {
+        // A senha já cumpriu o papel. Mantê-la no campo deixaria o texto no
+        // DOM durante toda a sessão, ao alcance de qualquer script da página.
+        passwordInput.value = '';
         hideHostKeyPrompt();
         term.writeln(`\r\n\x1b[32m[${info.message}]\x1b[0m\r\n`);
       } else if (info.status === 'disconnected') {
@@ -236,28 +255,216 @@ document.addEventListener('DOMContentLoaded', () => {
   let previewTerm = null;
   let previewFit = null;
 
+  const TABS = {
+    terminal: [tabTerminal, panelTerminal],
+    tunnels: [tabTunnels, panelTunnels],
+    options: [tabOptions, panelOptions],
+  };
+
   function showTab(which) {
-    const isTerminal = which === 'terminal';
+    for (const [name, [tab, panel]] of Object.entries(TABS)) {
+      const active = name === which;
+      panel.classList.toggle('hidden', !active);
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
 
-    panelTerminal.classList.toggle('hidden', !isTerminal);
-    panelOptions.classList.toggle('hidden', isTerminal);
-    tabTerminal.classList.toggle('active', isTerminal);
-    tabOptions.classList.toggle('active', !isTerminal);
-    tabTerminal.setAttribute('aria-selected', String(isTerminal));
-    tabOptions.setAttribute('aria-selected', String(!isTerminal));
-
-    if (isTerminal) {
+    if (which === 'terminal') {
       // O xterm mede errado enquanto está em um container oculto, então o
       // refit acontece ao voltar para a aba, não ao sair dela.
       handleResize();
       term.focus();
-    } else {
+    } else if (which === 'options') {
       ensurePreview();
     }
   }
 
   tabTerminal.addEventListener('click', () => showTab('terminal'));
+  tabTunnels.addEventListener('click', () => showTab('tunnels'));
   tabOptions.addEventListener('click', () => showTab('options'));
+
+  /*
+  =========================================================================
+    Túneis (port forwarding local)
+  =========================================================================
+
+    A interface só coleta três valores e mostra o estado. Validação, endereço
+    de escuta e ciclo de vida ficam no processo principal: o que chega daqui é
+    tratado como entrada não confiável.
+  */
+
+  const tunnelEl = {
+    form: document.getElementById('tunnelForm'),
+    localPort: document.getElementById('tunnelLocalPort'),
+    remoteHost: document.getElementById('tunnelRemoteHost'),
+    remotePort: document.getElementById('tunnelRemotePort'),
+    btnStart: document.getElementById('btnStartTunnel'),
+    message: document.getElementById('tunnelMessage'),
+    list: document.getElementById('tunnelList'),
+    empty: document.getElementById('tunnelEmpty'),
+    badge: document.getElementById('tunnelBadge'),
+  };
+
+  /** Estado conhecido de cada túnel, por id. */
+  const tunnels = new Map();
+  let tunnelsAvailable = false;
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MiB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GiB`;
+  }
+
+  function showTunnelMessage(text, kind = 'error') {
+    tunnelEl.message.textContent = text;
+    tunnelEl.message.className = `tunnel-message ${kind}`;
+  }
+
+  function clearTunnelMessage() {
+    tunnelEl.message.textContent = '';
+    tunnelEl.message.className = 'tunnel-message hidden';
+  }
+
+  /** Habilita o formulário só com sessão ativa; ao cair, a lista esvazia. */
+  function setTunnelsAvailable(available) {
+    tunnelsAvailable = available;
+    for (const input of [tunnelEl.localPort, tunnelEl.remoteHost, tunnelEl.remotePort, tunnelEl.btnStart]) {
+      input.disabled = !available;
+    }
+    if (available) {
+      clearTunnelMessage();
+    } else {
+      // O processo principal fecha os túneis junto com a sessão; a lista
+      // local acompanha mesmo que algum evento de fechamento se perca.
+      tunnels.clear();
+      renderTunnels();
+      showTunnelMessage('Conecte-se a um servidor para abrir túneis.', 'info');
+    }
+  }
+
+  function renderTunnels() {
+    tunnelEl.list.replaceChildren();
+    tunnelEl.empty.classList.toggle('hidden', tunnels.size > 0);
+
+    // Distintivo na aba: quantos túneis estão abertos, visível de qualquer aba.
+    tunnelEl.badge.textContent = String(tunnels.size);
+    tunnelEl.badge.classList.toggle('hidden', tunnels.size === 0);
+
+    for (const t of tunnels.values()) {
+      const item = document.createElement('li');
+      item.className = 'tunnel-item';
+
+      const route = document.createElement('div');
+      route.className = 'tunnel-route';
+      // textContent em tudo: o host veio de um campo digitado.
+      const local = document.createElement('span');
+      local.className = 'tunnel-endpoint';
+      local.textContent = `${t.bindAddress}:${t.localPort}`;
+      const arrow = document.createElement('span');
+      arrow.className = 'tunnel-arrow';
+      arrow.textContent = '→';
+      const remote = document.createElement('span');
+      remote.className = 'tunnel-endpoint';
+      remote.textContent = `${t.remoteHost}:${t.remotePort}`;
+      route.append(local, arrow, remote);
+
+      const stats = document.createElement('div');
+      stats.className = 'tunnel-stats';
+      stats.textContent =
+        `${t.activeConnections} ativa(s) · ${t.totalConnections} no total · ` +
+        `↑ ${formatBytes(t.bytesOut)} · ↓ ${formatBytes(t.bytesIn)}`;
+
+      const info = document.createElement('div');
+      info.className = 'tunnel-info';
+      info.append(route, stats);
+
+      if (t.lastError) {
+        const err = document.createElement('div');
+        err.className = 'tunnel-error';
+        err.textContent = t.lastError;
+        info.appendChild(err);
+      }
+
+      const btnStop = document.createElement('button');
+      btnStop.type = 'button';
+      btnStop.className = 'btn danger';
+      btnStop.textContent = 'Fechar';
+      btnStop.addEventListener('click', async () => {
+        btnStop.disabled = true;
+        await window.terminalAPI.stopTunnel(t.id);
+      });
+
+      item.append(info, btnStop);
+      tunnelEl.list.appendChild(item);
+    }
+  }
+
+  tunnelEl.form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!tunnelsAvailable || !window.terminalAPI) {
+      return;
+    }
+
+    clearTunnelMessage();
+    tunnelEl.btnStart.disabled = true;
+
+    try {
+      const res = await window.terminalAPI.startTunnel({
+        localPort: tunnelEl.localPort.value,
+        remoteHost: tunnelEl.remoteHost.value,
+        remotePort: tunnelEl.remotePort.value,
+      });
+
+      if (!res.ok) {
+        showTunnelMessage(res.error);
+        return;
+      }
+
+      // Sugere a próxima porta livre para quem abrir vários túneis seguidos.
+      const next = Number(tunnelEl.localPort.value) + 1;
+      if (next <= 65535) {
+        tunnelEl.localPort.value = String(next);
+      }
+    } finally {
+      tunnelEl.btnStart.disabled = !tunnelsAvailable;
+    }
+  });
+
+  // Abertura e fechamento de túneis NÃO são escritos no terminal: com uma
+  // sessão ativa, texto local no meio da saída remota corromperia a tela de
+  // programas como vim ou htop. O distintivo na aba cumpre esse papel.
+  if (window.terminalAPI && window.terminalAPI.onTunnelOpened) {
+    window.terminalAPI.onTunnelOpened((t) => {
+      tunnels.set(t.id, t);
+      renderTunnels();
+    });
+
+    window.terminalAPI.onTunnelUpdate((t) => {
+      if (tunnels.has(t.id)) {
+        tunnels.set(t.id, t);
+        renderTunnels();
+      }
+    });
+
+    window.terminalAPI.onTunnelError(({ id, message }) => {
+      const t = tunnels.get(id);
+      if (t) {
+        t.lastError = message;
+        renderTunnels();
+      }
+    });
+
+    window.terminalAPI.onTunnelClosed(({ id }) => {
+      const t = tunnels.get(id);
+      if (t) {
+        tunnels.delete(id);
+        renderTunnels();
+      }
+    });
+  }
+
+  setTunnelsAvailable(false);
 
   /* 
   =========================================================================
