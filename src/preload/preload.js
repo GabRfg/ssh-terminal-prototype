@@ -45,6 +45,17 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   stopTunnel: (id) => ipcRenderer.invoke('tunnel:stop', id),
   listTunnels: () => ipcRenderer.invoke('tunnel:list'),
 
+  // Arquivos (SFTP). Só caminhos REMOTOS passam por aqui; o destino de um
+  // download e a origem de um envio são escolhidos em diálogos nativos do
+  // processo principal. Toda resposta é { ok, ... } ou { ok: false, error }.
+  sftpList: (dir) => ipcRenderer.invoke('sftp:list', dir === null || dir === undefined ? null : String(dir)),
+  sftpMkdir: (dir, name) => ipcRenderer.invoke('sftp:mkdir', { dir: String(dir), name: String(name) }),
+  sftpRename: (path, name) => ipcRenderer.invoke('sftp:rename', { path: String(path), name: String(name) }),
+  sftpDelete: (path) => ipcRenderer.invoke('sftp:delete', { path: String(path) }),
+  sftpDownload: (path) => ipcRenderer.invoke('sftp:download', { path: String(path) }),
+  sftpUpload: (dir) => ipcRenderer.invoke('sftp:upload', { dir: String(dir) }),
+  sftpCancel: (id) => ipcRenderer.invoke('sftp:cancel', id),
+
   // Link clicado no terminal. O processo principal valida o protocolo, pede
   // confirmação nativa e abre no navegador do sistema — nunca numa janela do app.
   openLink: (url) => ipcRenderer.invoke('shell:open-link', String(url)),
@@ -59,4 +70,5 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   onTunnelUpdate: (callback) => subscribe('tunnel:update', callback),
   onTunnelError: (callback) => subscribe('tunnel:error', callback),
   onTunnelClosed: (callback) => subscribe('tunnel:closed', callback),
+  onSftpTransfer: (callback) => subscribe('sftp:transfer', callback),
 });

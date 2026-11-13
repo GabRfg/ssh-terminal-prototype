@@ -103,10 +103,11 @@ sequenceDiagram
 | `src/main/ssh-service.js` | `EventEmitter` wrapper over `ssh2`: host verification, connect, authenticate, allocate PTY, resize, teardown |
 | `src/main/known-hosts.js` | OpenSSH-format fingerprinting and persistence of accepted host identities. Electron-free by design, so it is testable outside the app |
 | `src/main/port-forwarder.js` | Local tunnels (`ssh -L`): a TCP server on `127.0.0.1` and one `direct-tcpip` channel per accepted connection, over the authenticated session. Validates renderer input and turns protocol failures into actionable messages. Takes the SSH client by injection, so it is testable without a server |
+| `src/main/sftp-service.js` | File browsing and transfer over the SFTP subsystem, on the authenticated session: list, download, upload, mkdir, rename, delete. Validates remote paths from the renderer and turns protocol status codes into actionable messages; local paths arrive from the main process, never the renderer. Takes the SSH client by injection, so it is testable without a server |
 | `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
 | `src/preload/preload.js` | The security boundary — exposes only `window.terminalAPI` via `contextBridge` |
-| `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, preferences panel, host key confirmation dialog |
+| `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, files panel, preferences panel, host key confirmation and name entry dialogs |
 | `src/renderer/renderer.js` | xterm.js setup, `FitAddon`, input capture, status handling |
 | `src/renderer/style.css` | Dark terminal styling |
 
@@ -401,7 +402,96 @@ netstat -an | findstr 5433      # Windows: must show 127.0.0.1:5433, never 0.0.0
 
 ---
 
-## 7. Running it
+## 7. Files (SFTP)
+
+The **Files** tab browses and transfers files on the server over the SFTP
+subsystem, on the **same SSH session** as the terminal: no second login, no
+extra port.
+
+The channel is opened on demand, on the first operation, and closed with the
+session. You can list, enter directories, download, upload, create a directory,
+rename and delete.
+
+```
+This machine                                        Server
+┌──────────────────────┐                         ┌───────────────────────────┐
+│ Files tab            │                         │                           │
+│  SFTP channel ───────┼── SSH session (port 22) ┼→ sshd → subsystem sftp    │
+│  shell channel ──────┤   the same connection   ┼→ sshd → shell PTY         │
+└──────────────────────┘                         └───────────────────────────┘
+```
+
+### Where the trust boundary sits
+
+The rule that organises the module: **remote paths come from the renderer and
+are validated; local paths never come from the renderer.**
+
+A download's destination and an upload's source come from native dialogs
+(`dialog.showSaveDialog` and `dialog.showOpenDialog`) in the main process. The
+renderer does not choose, does not suggest and never sees a local path. So a
+compromised renderer — the scenario from section 4 — cannot read or write
+arbitrary files on this machine: it can only ask, and the user decides, in a
+system window.
+
+### Decisions
+
+| Decision | Why |
+| --- | --- |
+| Local paths only via native dialog | This is what stops a compromised renderer from exfiltrating `~/.ssh/id_rsa` or overwriting a local file. The choice is always the user's, in a window the app does not draw |
+| An item name is a **name**, not a path | `mkdir` and `rename` reject `/`, `.` and `..`. Without that, "rename to `../../etc/passwd`" would escape the directory on screen. Only navigation changes directory, and always via the path the server returned |
+| Downloads write to `.part` and are renamed at the end | With the size checked **on disk**, not against the count of bytes read. An interrupted download leaves no truncated file under the final name, and destroys no previous file in that spot |
+| Uploads are exclusive by default (`wx`) | No race between checking and writing. If the file exists, the main process asks in a native dialog and only then re-sends with `w` |
+| A failed upload leaves no remains | The remote file is removed — except when the failure was "already exists", in which case the file belongs to someone else and is left alone |
+| Deleting a directory requires it to be empty | An accidental recursive delete is irreversible. Every delete also goes through a native confirmation showing the full path — the app does not rely on the UI having asked |
+| Confirmation in the main process, not the UI | Same reason as the link dialog in section 4: the main process shows what will actually happen, not what the renderer claims |
+| A symlink shows its **target's** type | A link to a directory needs to be navigable. The `stat` is resolved for up to 500 entries per listing; a broken link shows as "other" instead of breaking the view |
+| Listings capped at 5000 entries | A directory with millions of files would freeze the UI. The cut is reported on screen |
+| At most 4 concurrent transfers | Keeps the channel usable and the progress readable |
+| Progress capped at 4 updates per second | A large transfer fires thousands of events per second; same reasoning as the tunnel counters |
+| Translated messages | Protocol status codes become a likely cause: `NO_SUCH_FILE` becomes "the path does not exist", and a server without the subsystem points at `Subsystem sftp` in `sshd_config` |
+
+### An `ssh2` `WriteStream` trap worth knowing
+
+A transfer can only be called complete once the **destination** has really
+closed. The obvious route — waiting for `finish`, or checking
+`writableFinished` — does not work here: `ssh2`'s `WriteStream` is created with
+`emitClose: false` and calls `destroy()` inside `_final`, **before** the
+callback, which suppresses the `finish` event entirely. At `close`,
+`writableFinished` is always `false`, and a normal end is indistinguishable from
+a cancellation.
+
+In exchange, it only emits `close` once the server has confirmed the remote file
+was closed; on failure, `error` arrives instead. Hence the criterion used: the
+source ended (`end`), the destination closed cleanly (`close`) and no
+cancellation was requested — and the caller is what verifies the content arrived
+whole, comparing bytes against the expected size. This was exactly what made
+every upload end as "transfer interrupted" even though the file arrived intact.
+
+### Tests
+
+`test/sftp.test.js` runs in plain Node, with no server: path and name validation
+(13 rejected name cases, directory traversal included), status-code translation,
+the transfer limit, and the guarantee that validation happens **before** the
+SFTP channel is opened.
+
+`test/sftp.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`) with an
+SFTP subsystem backed by a real temporary directory — a genuine server,
+implementing the protocol requests over `fs`, not a stub of calls. It connects
+with the real `SshService` and covers listing, symlinks, create, rename and
+delete, 3 MiB each way with sha256 verified, 4 concurrent transfers,
+cancellation leaving no half-written file, a permission refusal from the server,
+a server without the subsystem, and the connection dropping mid-transfer.
+
+`test/renderer.sftp.test.js` loads the real `renderer.js` over a minimal DOM and
+a fake `terminalAPI`, with the nodes built from `index.html` — so the UI's
+initial state is the real file's. It drives the panel as a user would and checks
+that no local path ever leaves the renderer. It catches the class of bug nothing
+else did: an element the HTML does not have, a method the preload does not
+expose, a function declared inside the wrong function.
+
+---
+
+## 8. Running it
 
 Requires Node.js 18+.
 
@@ -444,7 +534,7 @@ They exist to compile `cpu-features`, which is optional.
 
 ---
 
-## 8. Known limitations
+## 9. Known limitations
 
 Documented deliberately — this is a prototype, and these are the gaps between it
 and a real client:
@@ -461,18 +551,22 @@ and a real client:
 - **`cpu-features` is not compiled.** It is an optional native dependency of
   `ssh2` and needs `node-gyp`. `ssh2` works without it, falling back to its pure
   JavaScript path.
-- **No session persistence**, saved profiles, tabs or SFTP. Tunnels last for
+- **No session persistence**, saved profiles or terminal tabs. Tunnels last for
   the current session only and are not saved.
+- **SFTP is not recursive.** Upload and download work file by file: whole
+  directories, a resumable queue and direct remote editing are not implemented.
+  Deleting a directory requires it to be empty, by design.
 - **Local forwarding only.** Remote (`ssh -R`) and dynamic/SOCKS (`ssh -D`)
   forwarding are not implemented.
-- **Partial test coverage.** `npm test` covers host identity verification,
-  preference validation, the security rules and tunnels, in plain Node.
-  `npm run test:electron` covers the window restrictions in the real app. The
-  rest of the UI is verified by hand.
+- **Partial test coverage.** In plain Node, `npm test` covers host identity
+  verification, preference validation, the security rules, tunnels, SFTP
+  (including a genuine disk-backed SFTP server) and the renderer's file panel
+  over a minimal DOM. `npm run test:electron` covers the window restrictions in
+  the real app. The rest of the UI is verified by hand.
 
 ---
 
-## 9. Things I learned
+## 10. Things I learned
 
 **PTY allocation is not optional.** Without `client.shell({ term: 'xterm-256color' })`
 you get a stream, but no job control, no line editing and no colours — full-screen
@@ -495,7 +589,7 @@ reason an encrypted session is also a session with the right machine.
 
 ---
 
-## 10. Built with
+## 11. Built with
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·

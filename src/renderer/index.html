@@ -73,6 +73,8 @@
               aria-controls="panelTerminal">Terminal</button>
       <button class="tab" id="tabTunnels" role="tab" aria-selected="false"
               aria-controls="panelTunnels">Túneis <span class="tab-badge hidden" id="tunnelBadge"></span></button>
+      <button class="tab" id="tabFiles" role="tab" aria-selected="false"
+              aria-controls="panelFiles">Arquivos <span class="tab-badge hidden" id="sftpBadge"></span></button>
       <button class="tab" id="tabOptions" role="tab" aria-selected="false"
               aria-controls="panelOptions">Options</button>
     </nav>
@@ -131,7 +133,41 @@
       </div>
     </main>
 
-    <!-- Painel 3: preferências -->
+    <!-- Painel 3: arquivos no servidor (SFTP sobre a mesma sessão SSH) -->
+    <main class="panel hidden" id="panelFiles" role="tabpanel" aria-labelledby="tabFiles">
+      <div class="options">
+
+        <section class="opt-section">
+          <div class="sftp-bar">
+            <button type="button" class="btn" id="btnSftpUp" title="Pasta acima">↑</button>
+            <button type="button" class="btn" id="btnSftpReload" title="Recarregar">⟳</button>
+            <code class="sftp-path" id="sftpPath">/</code>
+            <span class="sftp-spacer"></span>
+            <button type="button" class="btn" id="btnSftpMkdir">Nova pasta</button>
+            <button type="button" class="btn primary" id="btnSftpUpload">Enviar...</button>
+          </div>
+
+          <p class="tunnel-message hidden" id="sftpMessage" role="alert"></p>
+
+          <p class="sftp-empty hidden" id="sftpEmpty">Pasta vazia.</p>
+          <ul class="sftp-list" id="sftpList"></ul>
+        </section>
+
+        <section class="opt-section hidden" id="sftpTransfersSection">
+          <h2 class="opt-title">Transferências</h2>
+          <ul class="sftp-transfers" id="sftpTransfers"></ul>
+        </section>
+
+        <p class="opt-note">
+          Os arquivos viajam pela mesma sessão SSH do terminal, sem login novo.
+          O destino de um download e a origem de um envio são escolhidos em
+          diálogos do sistema. Apagar pasta só funciona se ela estiver vazia.
+        </p>
+
+      </div>
+    </main>
+
+    <!-- Painel 4: preferências -->
     <main class="panel hidden" id="panelOptions" role="tabpanel" aria-labelledby="tabOptions">
       <div class="options">
 
@@ -309,6 +345,23 @@
         <button id="btnRejectHostKey" class="btn danger">Cancelar conexão</button>
         <button id="btnAcceptHostKey" class="btn primary">Aceitar e registrar</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Entrada de um nome (nova pasta, renomear). window.prompt não existe no
+       Electron, então o diálogo é do próprio app. -->
+  <div class="modal-overlay hidden" id="nameModal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="nameTitle">
+      <h2 class="modal-title" id="nameTitle">Nome</h2>
+      <form id="nameForm" novalidate>
+        <input type="text" class="opt-input" id="nameInput" spellcheck="false"
+               autocomplete="off" maxlength="255" required>
+        <p class="modal-hint" id="nameHint"></p>
+        <div class="modal-actions">
+          <button type="button" id="btnNameCancel" class="btn">Cancelar</button>
+          <button type="submit" id="btnNameOk" class="btn primary">Confirmar</button>
+        </div>
+      </form>
     </div>
   </div>
 

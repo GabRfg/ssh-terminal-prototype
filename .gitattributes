@@ -1,0 +1,4 @@
+# Texto sempre com LF no repositório e no working tree, em qualquer SO.
+# Sem isto, o Git do Windows grava CRLF e o diff mostra o arquivo inteiro
+# como alterado.
+* text=auto eol=lf

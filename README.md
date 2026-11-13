@@ -118,6 +118,14 @@ sequenceDiagram
     mensagens acionáveis. Recebe o cliente SSH por injeção, o que o torna
     testável sem servidor.
 
+- **`src/main/sftp-service.js`**:
+  - Navegação e transferência de arquivos pelo subsistema SFTP, na sessão já
+    autenticada: listar, baixar, enviar, criar pasta, renomear e apagar.
+  - Valida os caminhos remotos vindos do Renderer e traduz os códigos de status
+    do protocolo em mensagens acionáveis. Caminhos locais chegam pelo processo
+    principal, nunca pelo Renderer. Recebe o cliente SSH por injeção, o que o
+    torna testável sem servidor.
+
 - **`src/main/security.js`**:
   - Restrições da janela: sem navegação, sem janelas novas, sem webview, sem
     permissões do navegador. Valida o remetente de cada mensagem IPC e os links
@@ -136,8 +144,8 @@ sequenceDiagram
 
 - **`src/renderer/`**:
   - `index.html`: Layout da interface, inputs de conexão, abas, container do
-    terminal, painel de túneis, painel de preferências e diálogo de confirmação
-    da identidade do host.
+    terminal, painel de túneis, painel de arquivos, painel de preferências e
+    diálogos de confirmação da identidade do host e de entrada de nome.
   - `renderer.js`: Gerenciamento do `xterm.js`, `FitAddon`, captura de entrada e
     renderização de saída.
   - `style.css`: Estilização escura de alta fidelidade para terminal.
@@ -428,7 +436,95 @@ netstat -an | findstr 5433      # Windows: deve aparecer 127.0.0.1:5433, nunca 0
 
 ---
 
-## 7. Como Executar
+## 7. Arquivos (SFTP)
+
+A aba **Arquivos** navega e transfere arquivos no servidor pelo subsistema SFTP,
+na **mesma sessão SSH** do terminal: nenhum login novo, nenhuma porta a mais.
+
+O canal é aberto sob demanda, na primeira operação, e fechado junto com a
+sessão. Dá para listar, entrar em pastas, baixar, enviar, criar pasta, renomear
+e apagar.
+
+```
+Esta máquina                                        Servidor
+┌──────────────────────┐                         ┌───────────────────────────┐
+│ aba Arquivos         │                         │                           │
+│  canal SFTP ─────────┼── sessão SSH (porta 22) ┼→ sshd → subsystem sftp    │
+│  canal do shell ─────┤   a mesma conexão       ┼→ sshd → shell PTY         │
+└──────────────────────┘                         └───────────────────────────┘
+```
+
+### Onde fica a fronteira de confiança
+
+A regra que organiza o módulo: **caminhos remotos vêm do Renderer e são
+validados; caminhos locais nunca vêm do Renderer.**
+
+O destino de um download e a origem de um envio saem de diálogos nativos
+(`dialog.showSaveDialog` e `dialog.showOpenDialog`) no processo principal. O
+Renderer não escolhe, não sugere e não vê caminho local nenhum. Assim, um
+Renderer comprometido — o cenário da seção 4 — não consegue ler nem gravar
+arquivos arbitrários nesta máquina: ele só sabe pedir, e quem decide é o
+usuário, numa janela do sistema.
+
+### Decisões
+
+| Decisão | Por quê |
+| --- | --- |
+| Caminho local só por diálogo nativo | É o que impede um Renderer comprometido de exfiltrar `~/.ssh/id_rsa` ou sobrescrever um arquivo local. A escolha é sempre do usuário, numa janela que o app não desenha |
+| Nome de item é **nome**, não caminho | `mkdir` e `rename` recusam `/`, `.` e `..`. Sem isso, "renomear para `../../etc/passwd`" sairia da pasta à vista. Só a navegação muda de pasta, e sempre pelo caminho que o servidor devolveu |
+| Download grava em `.part` e só renomeia no fim | Com o tamanho conferido **no disco**, não no contador de bytes lidos. Um download interrompido não deixa arquivo truncado com o nome final, nem destrói um arquivo anterior no mesmo lugar |
+| Envio é exclusivo por padrão (`wx`) | Sem corrida entre checar e gravar. Se o arquivo existe, o processo principal pergunta em diálogo nativo e só então reenvia com `w` |
+| Envio que falha não deixa sobra | O arquivo remoto é removido — exceto quando a falha foi "já existe", caso em que o arquivo é de outra pessoa e não se toca nele |
+| Apagar pasta exige pasta vazia | Exclusão recursiva por engano é irreversível. Além disso, toda exclusão passa por confirmação nativa que mostra o caminho inteiro — o app não depende de a interface ter perguntado |
+| Confirmação no processo principal, não na interface | A mesma razão do diálogo de links da seção 4: o processo principal mostra o que realmente vai acontecer, e não o que o Renderer afirma |
+| Link simbólico mostra o tipo do **destino** | Um link para pasta precisa ser navegável. O `stat` é resolvido para até 500 entradas por listagem; link quebrado aparece como "outro" em vez de quebrar a tela |
+| Listagem limitada a 5000 entradas | Uma pasta com milhões de arquivos travaria a interface. O corte é informado na tela |
+| Máximo de 4 transferências simultâneas | Mantém o canal utilizável e o progresso legível |
+| Progresso limitado a 4 atualizações por segundo | Uma transferência grande gera milhares de eventos por segundo; o mesmo raciocínio do contador dos túneis |
+| Mensagens traduzidas | Os códigos de status do protocolo viram causa provável: `NO_SUCH_FILE` vira "o caminho não existe", e um servidor sem o subsistema aponta para `Subsystem sftp` no `sshd_config` |
+
+### Uma armadilha do `WriteStream` do `ssh2`
+
+Uma transferência só pode ser dada como concluída quando o **destino** fecha de
+verdade. O caminho óbvio — esperar `finish` ou checar `writableFinished` — não
+funciona aqui: a `WriteStream` do `ssh2` nasce com `emitClose: false` e chama
+`destroy()` dentro de `_final`, **antes** do callback, o que suprime o evento
+`finish` por completo. Em `close`, `writableFinished` é sempre `false`, e um fim
+normal fica indistinguível de um cancelamento.
+
+Em compensação, ela só emite `close` quando o servidor confirmou o fechamento do
+arquivo remoto; se falhar, vem `error`. Daí o critério adotado: a origem
+terminou (`end`), o destino fechou limpo (`close`) e nenhum cancelamento foi
+pedido — e quem confere se o conteúdo chegou inteiro é o chamador, comparando
+bytes com o tamanho esperado. Era exatamente este ponto que fazia todo envio
+terminar como "transferência interrompida" apesar de o arquivo chegar correto.
+
+### Testes
+
+`test/sftp.test.js` roda em Node puro, sem servidor: validação de caminhos e
+nomes (13 casos de nome recusados, travessia de diretório incluída), tradução
+dos códigos de status, limite de transferências e a garantia de que a validação
+acontece **antes** de o canal SFTP ser aberto.
+
+`test/sftp.ssh.test.js` sobe um servidor SSH em memória (`ssh2.Server`) com um
+subsistema SFTP apoiado numa pasta temporária real — um servidor de verdade,
+implementando os pedidos do protocolo sobre `fs`, não um dublê de chamadas.
+Conecta com o `SshService` real e cobre listagem, links simbólicos, criar,
+renomear e apagar, 3 MiB em cada sentido com sha256 conferido, 4 transferências
+simultâneas, cancelamento sem deixar arquivo pela metade, recusa de permissão
+pelo servidor, servidor sem o subsistema e queda da conexão no meio de uma
+transferência.
+
+`test/renderer.sftp.test.js` carrega o `renderer.js` de verdade sobre um DOM
+mínimo e uma `terminalAPI` falsa, com os nós montados a partir do `index.html` —
+então o estado inicial da interface é o do arquivo real. Dirige o painel como o
+usuário faria e verifica que nenhum caminho local sai do Renderer. Pega a classe
+de erro que nenhum outro teste pegava: um elemento que o HTML não tem, um método
+que o preload não expõe, uma função declarada dentro da função errada.
+
+---
+
+## 8. Como Executar
 
 Requer Node.js 18 ou superior.
 
@@ -469,7 +565,7 @@ bloqueados. Servem para compilar o `cpu-features`, que é opcional.
 
 ---
 
-## 8. Limitações conhecidas
+## 9. Limitações conhecidas
 
 Documentadas de propósito — este é um protótipo, e abaixo está a distância entre
 ele e um cliente real:
@@ -486,18 +582,23 @@ ele e um cliente real:
 - **`cpu-features` não compilado.** É dependência nativa opcional do `ssh2` e
   exige `node-gyp`. O `ssh2` funciona sem ela, usando o caminho em JavaScript
   puro.
-- **Sem persistência de sessões**, perfis salvos, abas ou SFTP. Os túneis valem
-  só para a sessão atual e não são salvos.
+- **Sem persistência de sessões**, perfis salvos ou abas de terminal. Os túneis
+  valem só para a sessão atual e não são salvos.
+- **SFTP sem recursão.** Enviar e baixar funcionam arquivo por arquivo: pasta
+  inteira, fila com retomada e edição remota direta não foram implementados.
+  Apagar pasta exige que ela esteja vazia, de propósito.
 - **Só forwarding local.** Remoto (`ssh -R`) e dinâmico/SOCKS (`ssh -D`) não
   foram implementados.
-- **Cobertura de testes parcial.** `npm test` cobre a verificação de identidade
-  de host, a validação de preferências, as regras de segurança e os túneis, em
-  Node puro. `npm run test:electron` cobre as restrições da janela no app real.
-  O restante da interface é verificado manualmente.
+- **Cobertura de testes parcial.** `npm test` cobre, em Node puro, a verificação
+  de identidade de host, a validação de preferências, as regras de segurança, os
+  túneis, o SFTP (incluindo um servidor SFTP de verdade apoiado em disco) e o
+  painel de arquivos do Renderer sobre um DOM mínimo.
+  `npm run test:electron` cobre as restrições da janela no app real. O restante
+  da interface é verificado manualmente.
 
 ---
 
-## 9. Construído com
+## 10. Construído com
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·

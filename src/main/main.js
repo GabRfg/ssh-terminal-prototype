@@ -8,6 +8,7 @@ const { SshService } = require('./ssh-service');
 const { KnownHostsStore } = require('./known-hosts');
 const { SettingsStore, toXtermOptions, THEME_PRESETS } = require('./settings-store');
 const { PortForwarder } = require('./port-forwarder');
+const { SftpService } = require('./sftp-service');
 const {
   appUrlFor,
   sameDocument,
@@ -24,6 +25,7 @@ let mainWindow = null;
 let sshService = null;
 let settingsStore = null;
 let portForwarder = null;
+let sftpService = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -195,6 +197,107 @@ function setupIpcBridge() {
     return true;
   });
 
+  // 10. Arquivos (SFTP). Caminhos remotos vêm do Renderer e são validados no
+  //     serviço. Caminhos LOCAIS nunca vêm do Renderer: saem dos diálogos
+  //     nativos abaixo, então um Renderer comprometido não lê nem grava
+  //     arquivos arbitrários nesta máquina. Erros voltam como
+  //     { ok: false, error } pelo mesmo motivo dos túneis.
+  const sftpHandler = (channel, fn) =>
+    handleTrusted(channel, async (event, ...args) => {
+      try {
+        return { ok: true, ...(await fn(...args)) };
+      } catch (err) {
+        return { ok: false, error: err.message, code: err.code };
+      }
+    });
+
+  sftpHandler('sftp:list', async (dir) => ({ listing: await sftpService.list(dir) }));
+
+  sftpHandler('sftp:mkdir', async ({ dir, name } = {}) => ({
+    path: await sftpService.mkdir(dir, name),
+  }));
+
+  sftpHandler('sftp:rename', async ({ path: target, name } = {}) => ({
+    path: await sftpService.rename(target, name),
+  }));
+
+  // A exclusão pede confirmação nativa com o caminho inteiro: não depende de a
+  // interface ter perguntado, nem de ela dizer a verdade.
+  sftpHandler('sftp:delete', async ({ path: target } = {}) => {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancelar', 'Apagar'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Apagar no servidor',
+      message: 'Apagar este item no servidor?',
+      detail: `${String(target).slice(0, 500)}\n\nEsta ação não pode ser desfeita.`,
+    });
+    if (response !== 1) {
+      return { canceled: true };
+    }
+    return { canceled: false, kind: await sftpService.remove(target) };
+  });
+
+  sftpHandler('sftp:download', async ({ path: remote } = {}) => {
+    if (typeof remote !== 'string' || !remote) {
+      throw new Error('Caminho remoto inválido.');
+    }
+    const base = path.posix.basename(remote.replace(/\/+$/, '')) || 'arquivo';
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Salvar arquivo',
+      defaultPath: path.join(app.getPath('downloads'), base),
+    });
+    if (canceled || !filePath) {
+      return { canceled: true };
+    }
+    return { canceled: false, transfer: await sftpService.download(remote, filePath) };
+  });
+
+  sftpHandler('sftp:upload', async ({ dir } = {}) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Enviar arquivos',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (canceled || !filePaths.length) {
+      return { canceled: true, transfers: [], errors: [] };
+    }
+
+    const transfers = [];
+    const errors = [];
+    for (const file of filePaths) {
+      try {
+        transfers.push(await sftpService.upload(file, dir));
+      } catch (err) {
+        if (err.code !== 'EXISTS') {
+          errors.push(`${path.basename(file)}: ${err.message}`);
+          continue;
+        }
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          buttons: ['Pular', 'Substituir'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          title: 'Arquivo já existe',
+          message: `Substituir "${path.basename(file)}" no servidor?`,
+          detail: 'O conteúdo atual será perdido.',
+        });
+        if (response === 1) {
+          try {
+            transfers.push(await sftpService.upload(file, dir, { overwrite: true }));
+          } catch (err2) {
+            errors.push(`${path.basename(file)}: ${err2.message}`);
+          }
+        }
+      }
+    }
+    return { canceled: false, transfers, errors };
+  });
+
+  handleTrusted('sftp:cancel', async (event, id) => sftpService.cancel(Number(id)));
+
   // Relé de eventos do SshService -> Renderer (via webContents)
   sshService.on('data', (data) => sendToRenderer('ssh:incoming-data', data));
   sshService.on('status', (info) => sendToRenderer('ssh:status-change', info));
@@ -209,6 +312,9 @@ function setupIpcBridge() {
   portForwarder.on('tunnel-update', (info) => sendToRenderer('tunnel:update', info));
   portForwarder.on('tunnel-error', (info) => sendToRenderer('tunnel:error', info));
   portForwarder.on('tunnel-closed', (info) => sendToRenderer('tunnel:closed', info));
+
+  // Transferências de arquivos: progresso e desfecho
+  sftpService.on('transfer-update', (info) => sendToRenderer('sftp:transfer', info));
 }
 
 // Todo webContents criado — a janela principal e qualquer outro — recebe as
@@ -223,7 +329,12 @@ app.whenReady().then(() => {
   // app.getPath('userData') só está disponível depois do app pronto.
   const userData = app.getPath('userData');
   portForwarder = new PortForwarder();
-  sshService = new SshService(new KnownHostsStore(path.join(userData, 'known-hosts.json')), portForwarder);
+  sftpService = new SftpService();
+  sshService = new SshService(
+    new KnownHostsStore(path.join(userData, 'known-hosts.json')),
+    portForwarder,
+    sftpService
+  );
   settingsStore = new SettingsStore(path.join(userData, 'settings.json'));
 
   setupIpcBridge();

@@ -12,14 +12,17 @@ class SshService extends EventEmitter {
    * @param {import('./port-forwarder').PortForwarder} [portForwarder] - Túneis
    *        que usam esta sessão. Recebe o cliente quando a autenticação termina
    *        e é encerrado junto com a conexão.
+   * @param {import('./sftp-service').SftpService} [sftpService] - Navegador de
+   *        arquivos (SFTP) que usa esta sessão, com o mesmo ciclo de vida.
    */
-  constructor(knownHosts, portForwarder = null) {
+  constructor(knownHosts, portForwarder = null, sftpService = null) {
     super();
     this.client = null;
     this.stream = null;
     this.isConnected = false;
     this.knownHosts = knownHosts;
     this.portForwarder = portForwarder;
+    this.sftpService = sftpService;
 
     // Promise pendente enquanto o usuário decide sobre uma chave desconhecida.
     this.pendingHostKey = null;
@@ -66,6 +69,9 @@ class SshService extends EventEmitter {
       if (this.portForwarder) {
         this.portForwarder.attach(client);
       }
+      if (this.sftpService) {
+        this.sftpService.attach(client);
+      }
       this.emit('status', { status: 'authenticated', message: 'Autenticado com sucesso. Abrindo shell PTY...' });
 
       const ptyOptions = {
@@ -108,6 +114,9 @@ class SshService extends EventEmitter {
       // ignorar o aviso atrasado de uma conexão anterior.
       if (this.portForwarder) {
         this.portForwarder.detach(client);
+      }
+      if (this.sftpService) {
+        this.sftpService.detach(client);
       }
 
       if (this.isConnected) {
@@ -309,6 +318,9 @@ class SshService extends EventEmitter {
     // seja aceita numa sessão que está terminando.
     if (this.portForwarder) {
       this.portForwarder.detach(this.client);
+    }
+    if (this.sftpService) {
+      this.sftpService.detach(this.client);
     }
 
     // Um prompt aberto precisa ser resolvido, ou o handshake fica suspenso

@@ -654,6 +654,195 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
+   Painel de arquivos (SFTP)
+   --------------------------------------------------------------------------- */
+
+.sftp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sftp-spacer {
+  flex: 1;
+}
+
+.sftp-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 9px;
+  background-color: #21222c;
+  border: 1px solid #44475a;
+  border-radius: 4px;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  color: #8be9fd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.sftp-empty {
+  font-size: 12px;
+  color: #6272a4;
+}
+
+.sftp-empty.hidden,
+.sftp-list.hidden,
+.opt-section.hidden {
+  display: none;
+}
+
+.sftp-list,
+.sftp-transfers {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.sftp-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.sftp-item:hover {
+  background-color: #21222c;
+  border-color: #44475a;
+}
+
+.sftp-icon {
+  width: 16px;
+  text-align: center;
+  color: #6272a4;
+  flex-shrink: 0;
+}
+
+.sftp-item.dir .sftp-icon {
+  color: #8be9fd;
+}
+
+.sftp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: #f8f8f2;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font-family: inherit;
+}
+
+.sftp-item.dir .sftp-name {
+  cursor: pointer;
+}
+
+.sftp-item.dir .sftp-name:hover {
+  color: #8be9fd;
+  text-decoration: underline;
+}
+
+.sftp-meta {
+  font-size: 11px;
+  color: #6272a4;
+  flex-shrink: 0;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+}
+
+.sftp-size {
+  min-width: 72px;
+  text-align: right;
+}
+
+.sftp-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sftp-actions .btn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.sftp-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background-color: #21222c;
+  border: 1px solid #44475a;
+  border-left: 3px solid #8be9fd;
+  border-radius: 5px;
+}
+
+.sftp-transfer.done {
+  border-left-color: #50fa7b;
+}
+
+.sftp-transfer.error,
+.sftp-transfer.cancelled {
+  border-left-color: #ff5555;
+}
+
+.sftp-transfer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #f8f8f2;
+}
+
+.sftp-transfer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+}
+
+.sftp-progress {
+  height: 4px;
+  border-radius: 2px;
+  background-color: #44475a;
+  overflow: hidden;
+}
+
+.sftp-progress-fill {
+  height: 100%;
+  background-color: #8be9fd;
+  transition: width 0.2s linear;
+}
+
+.sftp-transfer.done .sftp-progress-fill {
+  background-color: #50fa7b;
+}
+
+.sftp-transfer-stats {
+  font-size: 11px;
+  color: #6272a4;
+}
+
+.sftp-transfer-error {
+  font-size: 11px;
+  color: #ff7979;
+}
+
+/* ---------------------------------------------------------------------------
    Diálogo de verificação da identidade do host
    --------------------------------------------------------------------------- */
 
@@ -755,4 +944,13 @@ body {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
+}
+
+.modal-sm {
+  max-width: 420px;
+}
+
+.modal-sm .opt-input {
+  width: 100%;
+  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
 }

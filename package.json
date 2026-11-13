@@ -1,13 +1,13 @@
 {
   "name": "ssh-terminal-prototype",
   "version": "1.0.0",
-  "description": "Protótipo funcional de terminal SSH em Electron com arquitetura modular IPC, verificação de identidade de host, ssh2 e xterm.js",
+  "description": "Protótipo funcional de terminal SSH em Electron com arquitetura modular IPC, verificação de identidade de host, túneis, SFTP, ssh2 e xterm.js",
   "main": "src/main/main.js",
   "license": "MIT",
   "author": "Alfred Gabriel Ribeiro Fadel",
   "scripts": {
     "start": "electron .",
-    "test": "node test/known-hosts.test.js && node test/settings-store.test.js && node test/security.test.js && node test/port-forwarder.test.js && node test/port-forwarder.ssh.test.js",
+    "test": "node test/known-hosts.test.js && node test/settings-store.test.js && node test/security.test.js && node test/port-forwarder.test.js && node test/port-forwarder.ssh.test.js && node test/sftp.test.js && node test/sftp.ssh.test.js && node test/renderer.sftp.test.js",
     "test:electron": "electron test/security.electron.js"
   },
   "dependencies": {
