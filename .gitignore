@@ -1,2 +1,7 @@
 node_modules
 .env
+node_modules
+.env
+
+# Pastas temporárias dos testes (ver test/helpers/tmp.js)
+.test-tmp/

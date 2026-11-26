@@ -3,12 +3,16 @@
  * e ponte IPC bidirecional com o serviço de SSH.
  */
 const { app, BrowserWindow, ipcMain, dialog, session, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { SshService } = require('./ssh-service');
 const { KnownHostsStore } = require('./known-hosts');
 const { SettingsStore, toXtermOptions, THEME_PRESETS } = require('./settings-store');
 const { PortForwarder } = require('./port-forwarder');
 const { SftpService } = require('./sftp-service');
+const { LocalFiles } = require('./local-files');
+const { TransferQueue, formatBytes } = require('./transfer-queue');
+const { checkLocalName, displayName } = require('./file-names');
 const {
   appUrlFor,
   sameDocument,
@@ -26,6 +30,8 @@ let sshService = null;
 let settingsStore = null;
 let portForwarder = null;
 let sftpService = null;
+let localFiles = null;
+let transferQueue = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -54,6 +60,78 @@ function createWindow() {
     }
     mainWindow = null;
   });
+}
+
+/**
+ * Diálogos nativos um de cada vez. Duas transferências podem esbarrar em
+ * conflitos ao mesmo tempo; empilhar diálogos modais deixaria o usuário
+ * respondendo sem saber a qual arquivo.
+ */
+let dialogChain = Promise.resolve();
+function serialDialog(open) {
+  const run = dialogChain.then(open, open);
+  dialogChain = run.catch(() => {});
+  return run;
+}
+
+/** Arquivo já existe no destino: substituir, manter os dois, pular ou cancelar. */
+function askConflict({ name, where, target }) {
+  return serialDialog(async () => {
+    const { response, checkboxChecked } = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      buttons: ['Substituir', 'Manter os dois', 'Pular', 'Cancelar'],
+      defaultId: 2,
+      cancelId: 3,
+      noLink: true,
+      title: 'Arquivo já existe',
+      message: `"${name}" já existe ${where}.`,
+      detail: `${target}\n\n"Manter os dois" grava o novo como "nome (1).ext". "Cancelar" interrompe o restante deste lote.`,
+      checkboxLabel: 'Fazer o mesmo nos demais conflitos deste lote',
+      checkboxChecked: false,
+    });
+    return { action: ['overwrite', 'rename', 'skip', 'cancel'][response] || 'cancel', applyToAll: checkboxChecked };
+  });
+}
+
+/** Resumo antes de uma pasta grande ou com itens que serão pulados. */
+function confirmBatch(summary) {
+  return serialDialog(async () => {
+    const verb = summary.direction === 'download' ? 'Baixar' : 'Enviar';
+    const lines = [`${summary.files} arquivo(s), ${formatBytes(summary.bytes)}`, `Destino: ${summary.destination}`];
+    if (summary.skipped > 0) {
+      lines.push('', `${summary.skipped} item(ns) serão pulados:`);
+      for (const s of summary.skippedSample) lines.push(`  • ${s.name} — ${s.reason}`);
+      if (summary.skipped > summary.skippedSample.length) lines.push('  • ...');
+    }
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: summary.skipped > 0 ? 'warning' : 'question',
+      buttons: ['Cancelar', verb],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true,
+      title: `${verb} "${summary.label}"`,
+      message: `${verb} "${summary.label}"?`,
+      detail: lines.join('\n'),
+    });
+    return response === 1;
+  });
+}
+
+/** Confirmação nativa de exclusão, com os itens listados. */
+async function confirmDelete(where, items, note) {
+  const shown = items.slice(0, 10).map((p) => `  • ${String(p).slice(0, 300)}`);
+  if (items.length > 10) shown.push(`  • ... e mais ${items.length - 10}`);
+  const { response } = await serialDialog(() => dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Cancelar', 'Apagar'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: `Apagar ${where}`,
+    message: `Apagar ${items.length === 1 ? 'este item' : `${items.length} itens`} ${where}?`,
+    detail: `${shown.join('\n')}\n\n${note}`,
+  }));
+  return response === 1;
 }
 
 function logBlocked(kind, detail) {
@@ -197,11 +275,18 @@ function setupIpcBridge() {
     return true;
   });
 
-  // 10. Arquivos (SFTP). Caminhos remotos vêm do Renderer e são validados no
-  //     serviço. Caminhos LOCAIS nunca vêm do Renderer: saem dos diálogos
-  //     nativos abaixo, então um Renderer comprometido não lê nem grava
-  //     arquivos arbitrários nesta máquina. Erros voltam como
-  //     { ok: false, error } pelo mesmo motivo dos túneis.
+  // 10. Arquivos (SFTP) — painel duplo.
+  //
+  //     Lado REMOTO: caminhos vêm do Renderer e são validados no SftpService;
+  //     o servidor aplica as permissões do usuário autenticado.
+  //
+  //     Lado LOCAL: o Renderer só alcança pastas que o usuário autorizou num
+  //     diálogo nativo (LocalFiles). Todo caminho local é conferido lá, pelo
+  //     caminho escrito e pelo real, com .ssh, AppData e afins bloqueados.
+  //     Nomes vindos do servidor só viram arquivo depois das regras do
+  //     Windows (file-names.js). Apagar, aqui ou lá, pede confirmação nativa.
+  //
+  //     Erros voltam como { ok: false, error } pelo mesmo motivo dos túneis.
   const sftpHandler = (channel, fn) =>
     handleTrusted(channel, async (event, ...args) => {
       try {
@@ -211,7 +296,25 @@ function setupIpcBridge() {
       }
     });
 
-  sftpHandler('sftp:list', async (dir) => ({ listing: await sftpService.list(dir) }));
+  const asList = (value, max = 1000) => {
+    const list = Array.isArray(value) ? value : [value];
+    if (list.length === 0 || list.length > max) {
+      throw new Error('Seleção inválida.');
+    }
+    return list.map(String);
+  };
+
+  // --- remoto -------------------------------------------------------------
+  sftpHandler('sftp:list', async (dir) => {
+    const listing = await sftpService.list(dir);
+    // Marca o que não pode virar arquivo nesta máquina, com o nome em forma
+    // visível. A interface mostra o aviso; quem recusa de fato é a fila.
+    listing.entries = listing.entries.map((e) => {
+      const check = checkLocalName(e.name);
+      return { ...e, displayName: displayName(e.name), unsafe: check.ok ? null : check.reason };
+    });
+    return { listing };
+  });
 
   sftpHandler('sftp:mkdir', async ({ dir, name } = {}) => ({
     path: await sftpService.mkdir(dir, name),
@@ -221,82 +324,136 @@ function setupIpcBridge() {
     path: await sftpService.rename(target, name),
   }));
 
-  // A exclusão pede confirmação nativa com o caminho inteiro: não depende de a
+  // A exclusão pede confirmação nativa com os caminhos: não depende de a
   // interface ter perguntado, nem de ela dizer a verdade.
-  sftpHandler('sftp:delete', async ({ path: target } = {}) => {
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      buttons: ['Cancelar', 'Apagar'],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      title: 'Apagar no servidor',
-      message: 'Apagar este item no servidor?',
-      detail: `${String(target).slice(0, 500)}\n\nEsta ação não pode ser desfeita.`,
-    });
-    if (response !== 1) {
+  sftpHandler('sftp:delete', async ({ paths } = {}) => {
+    const list = asList(paths, 200);
+    const ok = await confirmDelete('no servidor', list.map((p) => displayName(p)), 'Esta ação não pode ser desfeita. Pastas só são apagadas se estiverem vazias.');
+    if (!ok) {
       return { canceled: true };
     }
-    return { canceled: false, kind: await sftpService.remove(target) };
+    const errors = [];
+    for (const p of list) {
+      try {
+        await sftpService.remove(p);
+        transferQueue.emit('log', { time: Date.now(), level: 'info', message: `Apagado no servidor: ${displayName(p)}` });
+      } catch (err) {
+        errors.push(`${displayName(path.posix.basename(p))}: ${err.message}`);
+      }
+    }
+    return { canceled: false, errors };
   });
 
-  sftpHandler('sftp:download', async ({ path: remote } = {}) => {
-    if (typeof remote !== 'string' || !remote) {
-      throw new Error('Caminho remoto inválido.');
+  // "Baixar como...": destino escolhido num diálogo nativo de salvar.
+  sftpHandler('sftp:download-as', async ({ path: remote } = {}) => {
+    const entry = await sftpService.statEntry(String(remote));
+    if (entry.type !== 'file') {
+      throw new Error('"Baixar como..." funciona com um arquivo. Para pastas, use a transferência entre os painéis.');
     }
-    const base = path.posix.basename(remote.replace(/\/+$/, '')) || 'arquivo';
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      title: 'Salvar arquivo',
-      defaultPath: path.join(app.getPath('downloads'), base),
-    });
+    const base = path.posix.basename(entry.path);
+    const safe = checkLocalName(base).ok ? base : 'arquivo';
+    const { canceled, filePath } = await serialDialog(() => dialog.showSaveDialog(mainWindow, {
+      title: 'Baixar como',
+      defaultPath: path.join(app.getPath('downloads'), safe),
+    }));
     if (canceled || !filePath) {
       return { canceled: true };
     }
-    return { canceled: false, transfer: await sftpService.download(remote, filePath) };
+    return { canceled: false, batch: transferQueue.enqueueDownloadTo(entry, filePath) };
   });
 
-  sftpHandler('sftp:upload', async ({ dir } = {}) => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Enviar arquivos',
+  // "Enviar de outra pasta...": arquivos escolhidos num diálogo nativo, mesmo
+  // fora das pastas autorizadas — foi o usuário quem apontou cada um.
+  sftpHandler('sftp:upload-from', async ({ dir } = {}) => {
+    const { canceled, filePaths } = await serialDialog(() => dialog.showOpenDialog(mainWindow, {
+      title: 'Enviar arquivos para o servidor',
       properties: ['openFile', 'multiSelections'],
-    });
+    }));
     if (canceled || !filePaths.length) {
-      return { canceled: true, transfers: [], errors: [] };
+      return { canceled: true };
     }
-
-    const transfers = [];
-    const errors = [];
+    const sources = [];
     for (const file of filePaths) {
+      const st = await fs.promises.lstat(file);
+      if (st.isFile()) sources.push({ abs: file, type: 'file', size: st.size });
+    }
+    return { canceled: false, batch: await transferQueue.enqueueUpload(sources, String(dir)) };
+  });
+
+  // --- local ----------------------------------------------------------------
+  sftpHandler('local:roots', async () => ({ roots: await localFiles.listRoots() }));
+
+  // Única forma de autorizar uma pasta: o usuário escolhe no diálogo nativo.
+  sftpHandler('local:add-root', async () => {
+    const { canceled, filePaths } = await serialDialog(() => dialog.showOpenDialog(mainWindow, {
+      title: 'Autorizar pasta local para o SFTP',
+      defaultPath: LocalFiles.defaultPickerPath(),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: 'Usar esta pasta',
+    }));
+    if (canceled || !filePaths[0]) {
+      return { canceled: true };
+    }
+    const root = await localFiles.addRoot(filePaths[0]);
+    transferQueue.emit('log', { time: Date.now(), level: 'info', message: `Pasta local autorizada: ${root}` });
+    return { canceled: false, root };
+  });
+
+  // Retirar uma autorização só reduz acesso: não precisa de diálogo.
+  sftpHandler('local:remove-root', async ({ path: root } = {}) => ({
+    removed: await localFiles.removeRoot(String(root)),
+  }));
+
+  sftpHandler('local:list', async (dir) => ({ listing: await localFiles.list(String(dir)) }));
+
+  sftpHandler('local:mkdir', async ({ dir, name } = {}) => ({
+    path: await localFiles.mkdir(String(dir), String(name)),
+  }));
+
+  sftpHandler('local:rename', async ({ path: target, name } = {}) => ({
+    path: await localFiles.rename(String(target), String(name)),
+  }));
+
+  // Apagar local vai para a LIXEIRA, nunca apaga de vez.
+  sftpHandler('local:delete', async ({ paths } = {}) => {
+    const list = [];
+    for (const p of asList(paths, 200)) list.push(await localFiles.forRemoval(p));
+    const ok = await confirmDelete('nesta máquina', list, 'Os itens vão para a Lixeira.');
+    if (!ok) {
+      return { canceled: true };
+    }
+    const errors = [];
+    for (const p of list) {
       try {
-        transfers.push(await sftpService.upload(file, dir));
+        await shell.trashItem(p);
+        transferQueue.emit('log', { time: Date.now(), level: 'info', message: `Enviado para a Lixeira: ${p}` });
       } catch (err) {
-        if (err.code !== 'EXISTS') {
-          errors.push(`${path.basename(file)}: ${err.message}`);
-          continue;
-        }
-        const { response } = await dialog.showMessageBox(mainWindow, {
-          type: 'warning',
-          buttons: ['Pular', 'Substituir'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          title: 'Arquivo já existe',
-          message: `Substituir "${path.basename(file)}" no servidor?`,
-          detail: 'O conteúdo atual será perdido.',
-        });
-        if (response === 1) {
-          try {
-            transfers.push(await sftpService.upload(file, dir, { overwrite: true }));
-          } catch (err2) {
-            errors.push(`${path.basename(file)}: ${err2.message}`);
-          }
-        }
+        errors.push(`${path.basename(p)}: ${err.message}`);
       }
     }
-    return { canceled: false, transfers, errors };
+    return { canceled: false, errors };
   });
 
-  handleTrusted('sftp:cancel', async (event, id) => sftpService.cancel(Number(id)));
+  // --- filas ------------------------------------------------------------------
+  sftpHandler('queue:upload', async ({ paths, remoteDir } = {}) => {
+    const sources = [];
+    for (const p of asList(paths)) sources.push(await localFiles.fileForUpload(p));
+    return { batch: await transferQueue.enqueueUpload(sources, String(remoteDir)) };
+  });
+
+  sftpHandler('queue:download', async ({ paths, localDir } = {}) => {
+    const { abs } = await localFiles.resolve(String(localDir));
+    const entries = [];
+    for (const p of asList(paths)) entries.push(await sftpService.statEntry(p));
+    return { batch: await transferQueue.enqueueDownload(entries, abs) };
+  });
+
+  handleTrusted('queue:cancel', async (event, id) => transferQueue.cancel(Number(id)));
+  handleTrusted('queue:cancel-all', async (event, direction) =>
+    transferQueue.cancelAll(direction === 'upload' || direction === 'download' ? direction : null));
+  handleTrusted('queue:clear', async (event, direction) =>
+    transferQueue.clearFinished(direction === 'upload' || direction === 'download' ? direction : null));
+  handleTrusted('queue:list', async () => transferQueue.list());
 
   // Relé de eventos do SshService -> Renderer (via webContents)
   sshService.on('data', (data) => sendToRenderer('ssh:incoming-data', data));
@@ -313,8 +470,10 @@ function setupIpcBridge() {
   portForwarder.on('tunnel-error', (info) => sendToRenderer('tunnel:error', info));
   portForwarder.on('tunnel-closed', (info) => sendToRenderer('tunnel:closed', info));
 
-  // Transferências de arquivos: progresso e desfecho
-  sftpService.on('transfer-update', (info) => sendToRenderer('sftp:transfer', info));
+  // Filas de transferência e log
+  transferQueue.on('item', (info) => sendToRenderer('queue:item', info));
+  transferQueue.on('log', (entry) => sendToRenderer('queue:log', entry));
+  transferQueue.on('cleared', (info) => sendToRenderer('queue:cleared', info));
 }
 
 // Todo webContents criado — a janela principal e qualquer outro — recebe as
@@ -336,6 +495,13 @@ app.whenReady().then(() => {
     sftpService
   );
   settingsStore = new SettingsStore(path.join(userData, 'settings.json'));
+  localFiles = new LocalFiles({ storePath: path.join(userData, 'local-roots.json') });
+  transferQueue = new TransferQueue({
+    sftp: sftpService,
+    localFiles,
+    resolveConflict: askConflict,
+    confirmBatch,
+  });
 
   setupIpcBridge();
   createWindow();

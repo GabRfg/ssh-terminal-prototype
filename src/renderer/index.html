@@ -133,38 +133,40 @@
       </div>
     </main>
 
-    <!-- Painel 3: arquivos no servidor (SFTP sobre a mesma sessão SSH) -->
+    <!-- Painel 3: arquivos (SFTP sobre a mesma sessão SSH), em dois painéis.
+         Os painéis são montados por sftp-panel.js. -->
     <main class="panel hidden" id="panelFiles" role="tabpanel" aria-labelledby="tabFiles">
-      <div class="options">
+      <div class="xfer">
+        <nav class="xfer-tabs" role="tablist" aria-label="Arquivos">
+          <button type="button" class="xfer-tab active" role="tab" aria-selected="true" data-view="browse" id="xferTabBrowse">Navegar</button>
+          <button type="button" class="xfer-tab" role="tab" aria-selected="false" data-view="upload" id="xferTabUpload">Fila de upload <span class="xfer-count hidden" id="uploadCount"></span></button>
+          <button type="button" class="xfer-tab" role="tab" aria-selected="false" data-view="download" id="xferTabDownload">Fila de download <span class="xfer-count hidden" id="downloadCount"></span></button>
+          <button type="button" class="xfer-tab" role="tab" aria-selected="false" data-view="log" id="xferTabLog">Log <span class="xfer-count warn hidden" id="logCount"></span></button>
+        </nav>
 
-        <section class="opt-section">
-          <div class="sftp-bar">
-            <button type="button" class="btn" id="btnSftpUp" title="Pasta acima">↑</button>
-            <button type="button" class="btn" id="btnSftpReload" title="Recarregar">⟳</button>
-            <code class="sftp-path" id="sftpPath">/</code>
-            <span class="sftp-spacer"></span>
-            <button type="button" class="btn" id="btnSftpMkdir">Nova pasta</button>
-            <button type="button" class="btn primary" id="btnSftpUpload">Enviar...</button>
+        <section class="xfer-view" id="viewBrowse" role="tabpanel">
+          <div class="panes" id="panes">
+            <div class="pane" id="paneLocal" data-side="local"></div>
+            <div class="pane-splitter" id="paneSplitter" role="separator" aria-orientation="vertical" title="Arraste para redimensionar"></div>
+            <div class="pane" id="paneRemote" data-side="remote"></div>
           </div>
-
-          <p class="tunnel-message hidden" id="sftpMessage" role="alert"></p>
-
-          <p class="sftp-empty hidden" id="sftpEmpty">Pasta vazia.</p>
-          <ul class="sftp-list" id="sftpList"></ul>
         </section>
 
-        <section class="opt-section hidden" id="sftpTransfersSection">
-          <h2 class="opt-title">Transferências</h2>
-          <ul class="sftp-transfers" id="sftpTransfers"></ul>
+        <section class="xfer-view hidden" id="viewUpload" role="tabpanel"></section>
+        <section class="xfer-view hidden" id="viewDownload" role="tabpanel"></section>
+
+        <section class="xfer-view hidden" id="viewLog" role="tabpanel">
+          <div class="queue-toolbar">
+            <span class="queue-title">Log de operações</span>
+            <span class="sftp-spacer"></span>
+            <button type="button" class="btn ghost" id="btnLogClear">Limpar</button>
+          </div>
+          <ol class="log-list" id="logList" aria-live="polite"></ol>
         </section>
-
-        <p class="opt-note">
-          Os arquivos viajam pela mesma sessão SSH do terminal, sem login novo.
-          O destino de um download e a origem de um envio são escolhidos em
-          diálogos do sistema. Apagar pasta só funciona se ela estiver vazia.
-        </p>
-
       </div>
+
+      <!-- Menu de contexto dos painéis (clique direito) -->
+      <ul class="ctx-menu hidden" id="ctxMenu" role="menu"></ul>
     </main>
 
     <!-- Painel 4: preferências -->
@@ -370,5 +372,6 @@
   <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="renderer.js"></script>
+  <script src="sftp-panel.js"></script>
 </body>
 </html>

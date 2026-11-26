@@ -44,8 +44,22 @@ function toAttrs(st) {
  *        (como um sshd sem `Subsystem sftp`).
  * @param {(op:string, p:string)=>number|null} [opts.deny] - Devolve um código
  *        de status para forçar a recusa de uma operação, ou null para permitir.
+ * @param {Object<string, {name:string, type:'file'|'dir'|'link', size?:number}[]>} [opts.extraEntries]
+ *        Entradas que aparecem na listagem de uma pasta remota sem existir no
+ *        disco. Simula um servidor malicioso com nomes que o Windows nem
+ *        deixaria criar (CON, a:b, ../x) e links, sem depender do SO.
  */
-function createSftpServer({ root, allowSftp = true, deny = () => null }) {
+function createSftpServer({ root, allowSftp = true, deny = () => null, extraEntries = {} }) {
+  const virtualAttrs = (v) => {
+    const typeBits = v.type === 'dir' ? 0o040000 : v.type === 'link' ? 0o120000 : 0o100000;
+    const now = Math.floor(Date.now() / 1000);
+    return { mode: typeBits | 0o644, uid: 0, gid: 0, size: v.size || 0, atime: now, mtime: now };
+  };
+  const findVirtual = (remote) => {
+    const normalized = path.posix.normalize(remote.startsWith('/') ? remote : `/${remote}`);
+    const list = extraEntries[path.posix.dirname(normalized)] || [];
+    return list.find((v) => v.name === path.posix.basename(normalized)) || null;
+  };
   const hostKey = utils.generateKeyPairSync('ed25519').private;
 
   // O caminho de rede é sempre POSIX; o do disco depende do SO.
@@ -135,7 +149,8 @@ function createSftpServer({ root, allowSftp = true, deny = () => null }) {
           sftp.status(reqId, statusFor(err));
           return;
         }
-        sftp.handle(reqId, makeHandle({ type: 'dir', local, entries, sent: false }));
+        const remoteDir = path.posix.normalize(remote.startsWith('/') ? remote : `/${remote}`);
+        sftp.handle(reqId, makeHandle({ type: 'dir', local, entries, sent: false, remoteDir }));
       });
     });
 
@@ -162,12 +177,25 @@ function createSftpServer({ root, allowSftp = true, deny = () => null }) {
         }
         names.push({ filename: entry.name, longname: entry.name, attrs: toAttrs(st) });
       }
+      for (const v of extraEntries[state.remoteDir] || []) {
+        names.push({ filename: v.name, longname: v.name, attrs: virtualAttrs(v) });
+      }
       sftp.name(reqId, names);
     });
 
     const statHandler = (event, follow) => {
       sftp.on(event, (reqId, remote) => {
         if (denied(reqId, event, remote)) return;
+        const virtual = findVirtual(remote);
+        if (virtual) {
+          // Link virtual: o stat (que segue) falha, como um link quebrado.
+          if (follow && virtual.type === 'link') {
+            sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE);
+          } else {
+            sftp.attrs(reqId, virtualAttrs(virtual));
+          }
+          return;
+        }
         const fn = follow ? fs.stat : fs.lstat;
         fn(toLocal(remote), (err, st) => {
           if (err) {

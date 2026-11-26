@@ -7,8 +7,8 @@
   "author": "Alfred Gabriel Ribeiro Fadel",
   "scripts": {
     "start": "electron .",
-    "test": "node test/known-hosts.test.js && node test/settings-store.test.js && node test/security.test.js && node test/port-forwarder.test.js && node test/port-forwarder.ssh.test.js && node test/sftp.test.js && node test/sftp.ssh.test.js && node test/renderer.sftp.test.js",
-    "test:electron": "electron test/security.electron.js"
+    "test": "node test/known-hosts.test.js && node test/settings-store.test.js && node test/security.test.js && node test/port-forwarder.test.js && node test/port-forwarder.ssh.test.js && node test/sftp.test.js && node test/sftp.ssh.test.js && node test/local-files.test.js && node test/transfer-queue.ssh.test.js",
+    "test:electron": "electron test/security.electron.js && electron test/sftp-ui.electron.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

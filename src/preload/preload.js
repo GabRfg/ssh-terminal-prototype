@@ -45,16 +45,31 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   stopTunnel: (id) => ipcRenderer.invoke('tunnel:stop', id),
   listTunnels: () => ipcRenderer.invoke('tunnel:list'),
 
-  // Arquivos (SFTP). Só caminhos REMOTOS passam por aqui; o destino de um
-  // download e a origem de um envio são escolhidos em diálogos nativos do
-  // processo principal. Toda resposta é { ok, ... } ou { ok: false, error }.
+  // Arquivos (SFTP), painel duplo. Toda resposta é { ok, ... } ou
+  // { ok: false, error }. Caminhos locais são conferidos no processo
+  // principal: só valem dentro de pastas que o usuário autorizou num diálogo
+  // nativo, e nenhum método daqui autoriza pasta sem esse diálogo.
   sftpList: (dir) => ipcRenderer.invoke('sftp:list', dir === null || dir === undefined ? null : String(dir)),
   sftpMkdir: (dir, name) => ipcRenderer.invoke('sftp:mkdir', { dir: String(dir), name: String(name) }),
   sftpRename: (path, name) => ipcRenderer.invoke('sftp:rename', { path: String(path), name: String(name) }),
-  sftpDelete: (path) => ipcRenderer.invoke('sftp:delete', { path: String(path) }),
-  sftpDownload: (path) => ipcRenderer.invoke('sftp:download', { path: String(path) }),
-  sftpUpload: (dir) => ipcRenderer.invoke('sftp:upload', { dir: String(dir) }),
-  sftpCancel: (id) => ipcRenderer.invoke('sftp:cancel', id),
+  sftpDelete: (paths) => ipcRenderer.invoke('sftp:delete', { paths: [].concat(paths).map(String) }),
+  sftpDownloadAs: (path) => ipcRenderer.invoke('sftp:download-as', { path: String(path) }),
+  sftpUploadFrom: (dir) => ipcRenderer.invoke('sftp:upload-from', { dir: String(dir) }),
+
+  localRoots: () => ipcRenderer.invoke('local:roots'),
+  localAddRoot: () => ipcRenderer.invoke('local:add-root'),
+  localRemoveRoot: (path) => ipcRenderer.invoke('local:remove-root', { path: String(path) }),
+  localList: (dir) => ipcRenderer.invoke('local:list', String(dir)),
+  localMkdir: (dir, name) => ipcRenderer.invoke('local:mkdir', { dir: String(dir), name: String(name) }),
+  localRename: (path, name) => ipcRenderer.invoke('local:rename', { path: String(path), name: String(name) }),
+  localDelete: (paths) => ipcRenderer.invoke('local:delete', { paths: [].concat(paths).map(String) }),
+
+  queueUpload: (paths, remoteDir) => ipcRenderer.invoke('queue:upload', { paths: [].concat(paths).map(String), remoteDir: String(remoteDir) }),
+  queueDownload: (paths, localDir) => ipcRenderer.invoke('queue:download', { paths: [].concat(paths).map(String), localDir: String(localDir) }),
+  queueCancel: (id) => ipcRenderer.invoke('queue:cancel', Number(id)),
+  queueCancelAll: (direction) => ipcRenderer.invoke('queue:cancel-all', String(direction)),
+  queueClear: (direction) => ipcRenderer.invoke('queue:clear', String(direction)),
+  queueList: () => ipcRenderer.invoke('queue:list'),
 
   // Link clicado no terminal. O processo principal valida o protocolo, pede
   // confirmação nativa e abre no navegador do sistema — nunca numa janela do app.
@@ -70,5 +85,7 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   onTunnelUpdate: (callback) => subscribe('tunnel:update', callback),
   onTunnelError: (callback) => subscribe('tunnel:error', callback),
   onTunnelClosed: (callback) => subscribe('tunnel:closed', callback),
-  onSftpTransfer: (callback) => subscribe('sftp:transfer', callback),
+  onQueueItem: (callback) => subscribe('queue:item', callback),
+  onQueueLog: (callback) => subscribe('queue:log', callback),
+  onQueueCleared: (callback) => subscribe('queue:cleared', callback),
 });

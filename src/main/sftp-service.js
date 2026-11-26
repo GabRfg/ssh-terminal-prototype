@@ -175,6 +175,9 @@ class SftpService extends EventEmitter {
         sftp.end();
       } catch (_) {}
     }
+
+    // A fila de transferências escuta isto para encerrar o que ainda não começou.
+    this.emit('detached');
   }
 
   /** Há sessão utilizável? */
@@ -314,6 +317,22 @@ class SftpService extends EventEmitter {
       if (err && err.code === STATUS_CODE.NO_SUCH_FILE) {
         return false;
       }
+      throw friendly(err, p);
+    }
+  }
+
+  /**
+   * Tipo de um caminho sem seguir link simbólico: 'file', 'dir', 'link' ou
+   * 'other', com o tamanho. É o que a fila usa antes de transferir.
+   */
+  async statEntry(remotePath) {
+    const p = validateRemotePath(remotePath);
+    try {
+      const sftp = await this._getSftp();
+      const st = await call(sftp, 'lstat', p);
+      const type = st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'other';
+      return { path: p, type, size: st.size || 0 };
+    } catch (err) {
       throw friendly(err, p);
     }
   }
@@ -476,11 +495,12 @@ class SftpService extends EventEmitter {
   }
 
   /**
-   * Envia um arquivo local para `remoteDir`, com o mesmo nome. Sem
-   * `overwrite`, um arquivo já existente é recusado com código EXISTS (a
-   * criação é exclusiva, então não há corrida entre checar e gravar).
+   * Envia um arquivo local para `remoteDir`, com o mesmo nome (ou
+   * `remoteName`, usado pela fila para "manter os dois"). Sem `overwrite`, um
+   * arquivo já existente é recusado com código EXISTS (a criação é exclusiva,
+   * então não há corrida entre checar e gravar).
    */
-  async upload(localPath, remoteDir, { overwrite = false } = {}) {
+  async upload(localPath, remoteDir, { overwrite = false, remoteName = null } = {}) {
     const local = validateLocalPath(localPath);
     const dir = validateRemotePath(remoteDir);
     this._assertCapacity();
@@ -495,7 +515,7 @@ class SftpService extends EventEmitter {
       throw friendly(fail('Só é possível enviar arquivos, não pastas.', 'NOT_A_FILE'));
     }
 
-    const name = path.basename(local);
+    const name = remoteName === null ? path.basename(local) : remoteName;
     const remote = joinRemote(dir, validateName(name));
 
     let sftp;
