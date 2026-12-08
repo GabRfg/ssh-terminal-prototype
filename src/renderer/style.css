@@ -71,6 +71,74 @@ body {
   gap: 8px;
 }
 
+/* ---------------------------------------------------------------------------
+   Perfis salvos na barra de conexão
+   --------------------------------------------------------------------------- */
+
+.input-group.profile {
+  min-width: 170px;
+}
+
+.profile-select {
+  background-color: #1e1f29;
+  border: 1px solid #6272a4;
+  border-radius: 4px;
+  padding: 6px 10px;
+  color: #f8f8f2;
+  font-size: 13px;
+  outline: none;
+  width: 100%;
+}
+
+.profile-select:focus {
+  border-color: #ff79c6;
+}
+
+.save-password {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #abb2bf;
+  padding-bottom: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.save-password input {
+  cursor: pointer;
+}
+
+/* Quando a cifra do sistema não está disponível, a caixa fica inerte e o
+   motivo aparece na linha de aviso abaixo da barra. */
+.save-password.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.save-password.disabled input {
+  cursor: not-allowed;
+}
+
+.profile-note {
+  font-size: 11px;
+  color: #6272a4;
+  padding: 6px 10px;
+  border-left: 3px solid #6272a4;
+  background-color: rgba(98, 114, 164, 0.12);
+  border-radius: 4px;
+}
+
+.profile-note.hidden {
+  display: none;
+}
+
+.profile-note.warn {
+  color: #ffb86c;
+  border-color: #ffb86c;
+  background-color: rgba(255, 184, 108, 0.1);
+}
+
 .btn {
   padding: 7px 14px;
   border-radius: 4px;

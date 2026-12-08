@@ -108,6 +108,7 @@ sequenceDiagram
 | `src/main/transfer-queue.js` | Upload and download queues on top of `SftpService`: whole folders, conflicts (overwrite, keep both, skip), cancellation and log |
 | `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
+| `src/main/profile-store.js` | Saved connections, with the password encrypted by `safeStorage`. Validates renderer input and never returns the secret — the renderer sees `hasPassword` only. Takes the cipher by injection, so it is testable without Electron |
 | `src/preload/preload.js` | The security boundary — exposes only `window.terminalAPI` via `contextBridge` |
 | `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, files panel, preferences panel, host key confirmation and name entry dialogs |
 | `src/renderer/renderer.js` | xterm.js setup, `FitAddon`, input capture, status handling |
@@ -623,7 +624,56 @@ fail.
 
 ---
 
-## 8. Running it
+## 8. Saved connections
+
+The **Profile** dropdown in the connection bar stores host, port, username
+and, optionally, the password. Picking a profile fills the fields; connecting
+with a stored password sends nothing but the profile's id.
+
+### Where the password lives
+
+`safeStorage` encrypts it with a key held by the operating system: DPAPI on
+Windows, Keychain on macOS, the session keyring on Linux. The key belongs to
+the OS user, so `profiles.json` copied to another machine decrypts to nothing.
+
+What that buys, stated honestly: it protects against someone reading the disk
+or the file. It does **not** protect against code already running as that same
+user — such a process can ask the OS to decrypt, exactly as the app does. The
+guarantee is the same one an unencrypted `~/.ssh` key gives you, no more.
+
+### The rule the module is built around
+
+**The password never leaves the main process.** `profiles:list` returns
+`hasPassword: true | false` and nothing else about the secret, not even the
+ciphertext. To connect with a stored password the renderer sends the profile
+id; `main.js` looks up host, port, username and password and hands them to
+`SshService`.
+
+That is what stops a compromised renderer from pointing a saved profile at
+another server and harvesting the password on the way: it chooses *which*
+profile to use, never where that profile points. The renderer test drives the
+connect button and asserts that nothing resembling a password crosses the
+bridge.
+
+### Decisions
+
+| Decision | Why |
+| --- | --- |
+| The renderer gets `hasPassword`, never the secret | Also not the ciphertext: handing over an encrypted blob would let a compromised renderer exfiltrate it and attack it offline, at leisure |
+| Connecting by profile ignores the renderer's host and username | Otherwise "connect with profile X, but to my server" would be a valid request, and the stored password would walk straight into it |
+| No keyring, no stored passwords | Without one, Chromium falls back to a backend called `basic_text` that scrambles with a fixed, published key. Storing an SSH password there would be storing it in the clear while the UI claimed otherwise, so the checkbox is disabled and the reason is shown |
+| Changing host, port or username drops the stored password | The password belonged to that destination. Keeping it would mean sending it to a server that never received it |
+| Unchecking "save password" erases the secret | Not merely "stops updating it" — the stored value is cleared on the next save |
+| A secret that fails to decrypt disappears quietly | A file from another machine or another OS user cannot be read. The profile survives and asks for the password instead of the app failing with nothing to act on |
+| The whole profile object is rebuilt from validated fields | A `secret` sent by the renderer alongside the rest is dropped on the floor, along with any other extra field |
+| `shouldReEncrypt` is honoured | When the OS rotates its key, `safeStorage` says so and the secret is rewritten |
+
+The file is `profiles.json` in the app's data directory, written atomically
+with mode `0600`, like the host identities and the preferences.
+
+---
+
+## 9. Running it
 
 Requires Node.js 18+.
 
@@ -666,7 +716,7 @@ They exist to compile `cpu-features`, which is optional.
 
 ---
 
-## 9. Known limitations
+## 10. Known limitations
 
 Documented deliberately — this is a prototype, and these are the gaps between it
 and a real client:
@@ -683,8 +733,12 @@ and a real client:
 - **`cpu-features` is not compiled.** It is an optional native dependency of
   `ssh2` and needs `node-gyp`. `ssh2` works without it, falling back to its pure
   JavaScript path.
-- **No session persistence**, saved profiles or terminal tabs. Tunnels last for
-  the current session only and are not saved.
+- **No terminal tabs and no session persistence beyond profiles.** Saved
+  connections keep host, port, username and password; tunnels and the open
+  session are not restored, and only one session runs at a time.
+- **Password authentication only.** Private keys, passphrases, SSH agents and
+  `keyboard-interactive` (so, 2FA) are not wired up yet, which means a server
+  requiring 2FA cannot be reached at all.
 - **SFTP transfers do not resume.** The queue moves whole folders, but an
   interrupted transfer starts over; direct remote editing and folder sync are
   not implemented. Deleting a remote directory requires it to be empty, by
@@ -696,12 +750,13 @@ and a real client:
 - **Partial test coverage.** In plain Node, `npm test` covers host identity
   verification, preference validation, the security rules, tunnels, SFTP
   (including a genuine disk-backed SFTP server), the authorized folders and the
-  queues. `npm run test:electron` covers the window restrictions and the Files
-  tab in the real app. The rest of the UI is verified by hand.
+  queues, the profile store and the saved-connections UI in the renderer.
+  `npm run test:electron` covers the window restrictions and the Files tab in
+  the real app. The rest of the UI is verified by hand.
 
 ---
 
-## 10. Things I learned
+## 11. Things I learned
 
 **PTY allocation is not optional.** Without `client.shell({ term: 'xterm-256color' })`
 you get a stream, but no job control, no line editing and no colours — full-screen
@@ -724,7 +779,7 @@ reason an encrypted session is also a session with the right machine.
 
 ---
 
-## 11. Built with
+## 12. Built with
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·

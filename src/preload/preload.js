@@ -71,6 +71,26 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   queueClear: (direction) => ipcRenderer.invoke('queue:clear', String(direction)),
   queueList: () => ipcRenderer.invoke('queue:list'),
 
+  // Conexões salvas. `listProfiles` devolve `hasPassword`, nunca o segredo —
+  // nem cifrado. Para conectar com a senha guardada o Renderer manda só o id
+  // do perfil, e quem junta a senha é o processo principal.
+  listProfiles: () => ipcRenderer.invoke('profiles:list'),
+  saveProfile: (p) => ipcRenderer.invoke('profiles:save', {
+    id: p.id === undefined || p.id === null ? undefined : String(p.id),
+    name: String(p.name === undefined ? '' : p.name),
+    host: String(p.host === undefined ? '' : p.host),
+    port: p.port,
+    username: String(p.username === undefined ? '' : p.username),
+    savePassword: Boolean(p.savePassword),
+    password: typeof p.password === 'string' ? p.password : undefined,
+  }),
+  deleteProfile: (id) => ipcRenderer.invoke('profiles:delete', { id: String(id) }),
+  connectProfile: (profileId, cols, rows) => ipcRenderer.send('ssh:connect', {
+    profileId: String(profileId),
+    cols,
+    rows,
+  }),
+
   // Link clicado no terminal. O processo principal valida o protocolo, pede
   // confirmação nativa e abre no navegador do sistema — nunca numa janela do app.
   openLink: (url) => ipcRenderer.invoke('shell:open-link', String(url)),
