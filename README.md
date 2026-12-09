@@ -1,705 +1,656 @@
-# SSH Terminal Prototype (Electron + Node.js + ssh2 + xterm.js)
+# Protótipo de Terminal SSH em Electron (Node.js + ssh2 + xterm.js)
 
-*[Versão em português](README.md)*
+*[English version](README.en.md)*
 
-A working SSH client written to understand how GUI terminal clients (PuTTY,
-Bitvise, Termius) are put together internally. It implements the decoupled
-architecture standard to Electron-based terminals such as the VS Code terminal,
-Hyper and Tabby.
+Cliente SSH funcional escrito para entender como clientes de terminal gráficos
+(PuTTY, Bitvise, Termius) funcionam internamente. O protótipo implementa a
+arquitetura desacoplada padrão de clientes de terminal baseados em Electron
+(como VS Code Terminal, Hyper e Tabby).
 
-> **Status:** study prototype, not production software.
-> See [Known limitations](#8-known-limitations) before pointing it at a server
-> you care about.
+> **Status:** protótipo de estudo, não software de produção.
+> Veja [Limitações conhecidas](#10-limitações-conhecidas) antes de usar contra
+> qualquer servidor que importe.
 
-## Why I built it
+## Intuito
 
-I spend much of my working day in SSH sessions against Linux servers, and I had
-never stopped to think about what the terminal client itself is doing. A GUI SSH
-client solves three problems at once:
+Passo boa parte do dia em sessões SSH contra servidores Linux e nunca havia
+parado para pensar no que o cliente de terminal faz. Um cliente gráfico resolve
+três problemas ao mesmo tempo:
 
-1. **Speak the SSH protocol** — handshake, server identity verification,
-   authentication, channel multiplexing
-2. **Allocate and drive a PTY** (pseudo-terminal) on the remote host, so that
-   interactive programs (`vim`, `top`, `htop`) behave as they would on a real TTY
-3. **Emulate a terminal locally** — interpret ANSI escape sequences, handle
-   resizing, and render a character grid fast enough to feel instant
+1. **Falar o protocolo SSH** — handshake, verificação da identidade do servidor,
+   autenticação, multiplexação de canais
+2. **Alocar e operar um PTY** (pseudo-terminal) no host remoto, para que programas
+   interativos (`vim`, `top`, `htop`) se comportem como em um TTY real
+3. **Emular um terminal localmente** — interpretar sequências de escape ANSI,
+   tratar redimensionamento e renderizar a grade de caracteres rápido o bastante
+   para parecer instantâneo
 
-So I rebuilt a minimal version to find out. Nothing was decompiled and no
-third-party source was used: the behaviour of existing clients served as the
-specification, and the implementation is my own on top of open libraries.
+Então reconstruí uma versão mínima para descobrir. Nada foi decompilado e nenhum
+código de terceiros foi usado: o comportamento dos clientes existentes serviu de
+especificação, e a implementação é própria, sobre bibliotecas abertas.
 
 ---
 
-## 1. Architecture and IPC flow
-
-Electron splits an app across two processes, and that split is the whole design
-problem here: the renderer draws the terminal but must never touch Node.js, while
-the SSH socket can only live in the main process.
+## 1. Arquitetura e Grafo de Comunicação IPC
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User
+    actor Usuário
     participant Renderer as Renderer (index.html + xterm.js)
     participant Preload as Preload (contextBridge)
-    participant Main as Main process (main.js)
+    participant Main as Main Process (main.js)
     participant Service as SshService (ssh2.Client)
     participant Store as KnownHostsStore
-    participant Server as Remote SSH server
+    participant Servidor as Servidor SSH Remoto
 
-    User->>Renderer: Enters credentials, clicks Connect
+    Usuário->>Renderer: Digita credenciais e clica em Conectar
     Renderer->>Preload: window.terminalAPI.connect(config)
     Preload->>Main: ipcRenderer.send('ssh:connect', config)
     Main->>Service: sshService.connect(config)
 
-    Service->>Server: SSH handshake begins (key exchange)
-    Server-->>Service: Host public key
-    Service->>Service: hostVerifier(key)
-    Service->>Store: Look up recorded identity
+    Service->>Servidor: Início do handshake SSH (troca de chaves)
+    Servidor-->>Service: Chave pública do host
+    Service->>Service: hostVerifier(chave)
+    Service->>Store: Consulta identidade registrada
 
-    alt Unknown key
-        Store-->>Service: No record
-        Service-->>Renderer: host-key-prompt (type + fingerprint)
-        User->>Renderer: Checks the fingerprint and decides
-        Renderer->>Service: respondHostKey(accepted)
-        Service->>Store: Record identity, if accepted
-    else Recorded key matches
-        Store-->>Service: Identical fingerprint
-    else Recorded key CHANGED
-        Store-->>Service: Different fingerprint
-        Service-->>Renderer: host-key-changed + error
-        Note over Service,Server: Connection refused. No credentials are sent.
+    alt Chave desconhecida
+        Store-->>Service: Nenhum registro
+        Service-->>Renderer: host-key-prompt (tipo + impressão digital)
+        Usuário->>Renderer: Confere a impressão digital e decide
+        Renderer->>Service: respondHostKey(aceito)
+        Service->>Store: Registra identidade, se aceita
+    else Chave registrada confere
+        Store-->>Service: Impressão digital idêntica
+    else Chave registrada MUDOU
+        Store-->>Service: Impressão digital diferente
+        Service-->>Renderer: host-key-changed + erro
+        Note over Service,Servidor: Conexão recusada. Nenhuma credencial é enviada.
     end
 
-    Service->>Server: Authentication (only after the host is verified)
-    Server-->>Service: Connection established (ready)
-    Service->>Server: client.shell({ term: 'xterm-256color', cols, rows })
-    Server-->>Service: Interactive PTY stream open
+    Service->>Servidor: Autenticação (somente após host verificado)
+    Servidor-->>Service: Conexão Estabelecida (ready)
+    Service->>Servidor: client.shell({ term: 'xterm-256color', cols, rows })
+    Servidor-->>Service: Stream PTY interativo aberto
     Service-->>Main: emit('status', 'connected')
     Main-->>Preload: webContents.send('ssh:status-change')
-    Preload-->>Renderer: 'connected' status callback
+    Preload-->>Renderer: callback status 'connected'
 
-    loop Active session
-        User->>Renderer: Types in the terminal
-        Renderer->>Preload: window.terminalAPI.sendData(keystroke)
+    loop Sessão Ativa
+        Usuário->>Renderer: Digita comando no terminal
+        Renderer->>Preload: window.terminalAPI.sendData(tecla/texto)
         Preload->>Main: ipcRenderer.send('ssh:data', data)
         Main->>Service: sshService.sendData(data)
-        Service->>Server: stream.write(data)
-        Server-->>Service: stream.on('data', chunk)
+        Service->>Servidor: stream.write(data)
+        Servidor-->>Service: stream.on('data', chunk)
         Service-->>Main: emit('data', chunk)
         Main-->>Preload: webContents.send('ssh:incoming-data', chunk)
-        Preload-->>Renderer: incoming data callback
+        Preload-->>Renderer: callback dados recebidos
         Renderer->>Renderer: term.write(chunk)
     end
 ```
 
 ---
 
-## 2. Module structure
+## 2. Estrutura de Módulos
 
-| File | Responsibility |
-| --- | --- |
-| `src/main/main.js` | Electron lifecycle, `ipcMain` handlers, forwards `SshService` events to the window |
-| `src/main/ssh-service.js` | `EventEmitter` wrapper over `ssh2`: host verification, connect, authenticate, allocate PTY, resize, teardown |
-| `src/main/known-hosts.js` | OpenSSH-format fingerprinting and persistence of accepted host identities. Electron-free by design, so it is testable outside the app |
-| `src/main/port-forwarder.js` | Local tunnels (`ssh -L`): a TCP server on `127.0.0.1` and one `direct-tcpip` channel per accepted connection, over the authenticated session. Validates renderer input and turns protocol failures into actionable messages. Takes the SSH client by injection, so it is testable without a server |
-| `src/main/sftp-service.js` | File browsing and transfer over the SFTP subsystem, on the authenticated session: list, download, upload, mkdir, rename, delete. Validates remote paths from the renderer and turns protocol status codes into actionable messages; local paths arrive from the main process, never the renderer. Takes the SSH client by injection, so it is testable without a server |
-| `src/main/local-files.js`, `src/main/file-names.js` | The local side of the dual pane: only sees folders the user authorized in a native dialog, checks every path again after resolving links, and blocks sensitive locations (`.ssh`, `AppData`, `.aws`, `.gnupg`...). Also the Windows filename rules applied to names coming from the server: reserved names (`CON`, `NUL`), `:` (NTFS alternate streams), trailing dot or space, control and bidi-override characters (`U+202E`) |
-| `src/main/transfer-queue.js` | Upload and download queues on top of `SftpService`: whole folders, conflicts (overwrite, keep both, skip), cancellation and log |
-| `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
-| `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
-| `src/main/profile-store.js` | Saved connections, with the password encrypted by `safeStorage`. Validates renderer input and never returns the secret — the renderer sees `hasPassword` only. Takes the cipher by injection, so it is testable without Electron |
-| `src/preload/preload.js` | The security boundary — exposes only `window.terminalAPI` via `contextBridge` |
-| `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, files panel, preferences panel, host key confirmation and name entry dialogs |
-| `src/renderer/renderer.js` | xterm.js setup, `FitAddon`, input capture, status handling |
-| `src/renderer/sftp-panel.js` | The Files tab: local/remote dual pane, queues and log |
-| `src/renderer/style.css` | Dark terminal styling |
+- **`src/main/main.js`**:
+  - Controla o ciclo de vida do Electron (`app`, `BrowserWindow`).
+  - Configura a ponte IPC (`ipcMain`).
+  - Encaminha eventos assíncronos do `SshService` para o `webContents` da janela ativa.
+
+- **`src/main/ssh-service.js`**:
+  - Encapsula a biblioteca `ssh2`.
+  - Gerencia o ciclo de vida da conexão de rede SSH, verificação da identidade
+    do host, autenticação e alocação do PTY (`client.shell`).
+  - Trata redimensionamento (`stream.setWindow`) e eventos de erro e desconexão.
+
+- **`src/main/known-hosts.js`**:
+  - Calcula a impressão digital da chave do host no formato do OpenSSH e
+    persiste as identidades já aceitas.
+  - Sem dependência do Electron de propósito: recebe o caminho do arquivo por
+    parâmetro, o que o torna testável fora do app.
+
+- **`src/main/port-forwarder.js`**:
+  - Túneis locais (`ssh -L`): servidor TCP em `127.0.0.1` e um canal
+    `direct-tcpip` por conexão aceita, na sessão já autenticada.
+  - Valida as regras vindas do Renderer e traduz falhas do protocolo em
+    mensagens acionáveis. Recebe o cliente SSH por injeção, o que o torna
+    testável sem servidor.
+
+- **`src/main/sftp-service.js`**:
+  - Navegação e transferência de arquivos pelo subsistema SFTP, na sessão já
+    autenticada: listar, baixar, enviar, criar pasta, renomear e apagar.
+  - Valida os caminhos remotos vindos do Renderer e traduz os códigos de status
+    do protocolo em mensagens acionáveis. Caminhos locais chegam pelo processo
+    principal, nunca pelo Renderer. Recebe o cliente SSH por injeção, o que o
+    torna testável sem servidor.
+
+- **`src/main/local-files.js`** e **`src/main/file-names.js`**:
+  - O lado local do painel duplo: só enxerga pastas que o usuário autorizou num
+    diálogo nativo, confere todo caminho de novo depois de resolver links e
+    bloqueia locais sensíveis (`.ssh`, `AppData`, `.aws`, `.gnupg`...).
+  - E as regras de nome do Windows aplicadas ao que vem do servidor: nomes
+    reservados (`CON`, `NUL`), `:` (streams alternativos do NTFS), ponto ou
+    espaço no fim, caracteres de controle e de inversão de direção (`U+202E`).
+
+- **`src/main/transfer-queue.js`**:
+  - Filas de envio e download sobre o `SftpService`: pastas inteiras, conflitos
+    (substituir, manter os dois, pular), cancelamento e log.
+
+- **`src/main/profile-store.js`**:
+  - Conexões salvas: nome, host, porta e usuário. Valida o que vem do Renderer
+    e remonta o objeto gravado a partir dos campos validados, de modo que uma
+    senha enviada junto é descartada em vez de gravada.
+  - Sem cifra, porque nada secreto é guardado.
+
+- **`src/main/security.js`**:
+  - Restrições da janela: sem navegação, sem janelas novas, sem webview, sem
+    permissões do navegador. Valida o remetente de cada mensagem IPC e os links
+    que vão para o navegador do sistema.
+
+- **`src/main/settings-store.js`**:
+  - Preferências de aparência e comportamento do terminal: padrões, paletas
+    prontas, validação e persistência.
+  - Traduz as preferências para o formato de opções do `xterm.js`, para que o
+    Renderer não precise conhecer o formato da biblioteca.
+
+- **`src/main/profile-store.js`**:
+  - Conexões salvas: nome, host, porta e usuário. Valida o que vem do Renderer
+    e remonta o objeto gravado a partir dos campos validados, de modo que uma
+    senha enviada junto é descartada em vez de gravada.
+  - Sem cifra, porque nada secreto é guardado.
+
+- **`src/preload/preload.js`**:
+  - Barreira de segurança isolando o Renderer do Node.js (`contextIsolation: true`,
+    `nodeIntegration: false`).
+  - Expõe a API controlada `window.terminalAPI` através de `contextBridge`.
+
+- **`src/renderer/`**:
+  - `index.html`: Layout da interface, inputs de conexão, abas, container do
+    terminal, painel de túneis, painel de arquivos, painel de preferências e
+    diálogos de confirmação da identidade do host e de entrada de nome.
+  - `renderer.js`: Gerenciamento do `xterm.js`, `FitAddon`, captura de entrada e
+    renderização de saída.
+  - `sftp-panel.js`: A aba Arquivos: painel duplo local/remoto, filas e log.
+  - `style.css`: Estilização escura de alta fidelidade para terminal.
 
 ---
 
-## 3. Host identity verification
+## 3. Verificação da Identidade do Host
 
-An SSH client that accepts whatever key the server presents is open to a
-**man-in-the-middle** attack: anyone on the network path can impersonate the
-server, collect the password and relay the session. SSH's encryption does not
-prevent this on its own, because it guarantees that the channel is private, not
-*who* the channel was established with.
+Um cliente SSH que aceita qualquer chave apresentada pelo servidor é vulnerável a
+**man-in-the-middle**: quem estiver no caminho da rede pode se passar pelo
+servidor, receber a senha e repassar a sessão. A criptografia do SSH não protege
+contra isso por si só, porque ela garante que o canal é privado, não com *quem*
+o canal foi estabelecido.
 
-The defence is the same one the OpenSSH client uses: compare the server's public
-key against the one recorded on first connection.
+A defesa é a mesma do cliente OpenSSH: comparar a chave pública do servidor com
+a que foi registrada na primeira conexão.
 
-### Fingerprints
+### Impressão digital
 
-A key is identified by a SHA-256 hash in base64 without padding — the format
-OpenSSH has displayed since version 6.8:
+A chave é identificada por um hash SHA-256 em base64 sem padding, o mesmo formato
+exibido pelo OpenSSH desde a versão 6.8:
 
 ```
 SHA256:n0ThEr3alF1ng3rpr1ntJust4nExampl3Str1ng
 ```
 
-The value is directly comparable with the output of, on the server:
+O valor é diretamente comparável com a saída de, no servidor:
 
 ```bash
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-The key algorithm (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`) is read from
-the blob itself: the SSH wire format (RFC 4253) begins with a 4-byte big-endian
-integer giving the length of the algorithm name that follows.
+O algoritmo da chave (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`) é extraído
+do próprio blob: o formato de rede SSH (RFC 4253) começa com um inteiro de 4 bytes
+big-endian indicando o tamanho da string com o nome do algoritmo.
 
-### The three outcomes
+### Os três desfechos
 
-Verification runs **during key exchange, before authentication**. No credentials
-travel before it answers.
+A verificação roda **durante a troca de chaves, antes da autenticação**. Nenhuma
+credencial trafega antes dela responder.
 
-| Situation | Behaviour |
+| Situação | Comportamento |
 | --- | --- |
-| Known host, key matches | Proceeds silently |
-| Unknown host | Prompts the user, showing the algorithm and fingerprint (*trust on first use*) |
-| Known host, key **changed** | **Refuses the connection.** Does not prompt |
+| Host conhecido, chave confere | Prossegue silenciosamente |
+| Host desconhecido | Pergunta ao usuário, exibindo o algoritmo e a impressão digital (*trust on first use*) |
+| Host conhecido, chave **mudou** | **Recusa a conexão.** Não pergunta |
 
-The third case is deliberately inflexible. A changed key may be a legitimate
-server reinstall, but it is also exactly what an attack produces, and there is no
-way to tell the two apart at connection time. Offering an "accept anyway" button
-would turn the protection into a warning people click through. For the legitimate
-case, the recorded identity has to be removed deliberately, via
-`forgetHost(host, port)`.
+O terceiro caso é deliberadamente inflexível. Uma chave trocada pode ser uma
+reinstalação legítima do servidor, mas é também exatamente o que um ataque
+produz, e não há como distinguir os dois no momento da conexão. Oferecer um botão
+de "aceitar mesmo assim" transformaria a proteção em um aviso que se clica sem
+ler. Para o caso legítimo, a identidade registrada precisa ser removida de forma
+deliberada, via `forgetHost(host, port)`.
 
-### Where identities live
+### Onde as identidades ficam
 
-In `known-hosts.json` inside the app's data directory
-(`app.getPath('userData')`), with `0600` permissions. Writes are atomic — temp
-file plus `rename` — so a failure mid-write cannot leave the store corrupted. An
-unreadable JSON file does not block connecting: the store starts empty, which
-makes the host unknown and requires confirmation.
+Em `known-hosts.json`, dentro do diretório de dados do app
+(`app.getPath('userData')`), com permissão `0600`. A gravação é atômica —
+arquivo temporário e `rename` — para que uma falha no meio da escrita não deixe
+o store corrompido. Um JSON ilegível não impede a conexão: o store parte vazio,
+o que faz o host ser tratado como desconhecido e exigir confirmação.
 
-Host names are normalized before becoming a key: lowercase, no trailing dot.
-`Server.com.` and `server.com` are the same host — without this, connecting under
-another spelling would make a changed key look like a "new host", needing a
-single click, instead of raising the changed-key alert. Older files are migrated
-on read; if two spellings hold different keys, the host is marked as a conflict
-and every connection is refused until the identity is removed and confirmed
-again.
+O nome do host é normalizado antes de virar chave: minúsculas e sem ponto final.
+`Servidor.com.` e `servidor.com` são o mesmo host — sem isso, conectar por outra
+grafia faria uma chave trocada aparecer como "host novo", pedindo só um clique,
+em vez do alerta de chave alterada. Arquivos antigos são migrados na leitura; se
+duas grafias guardarem chaves diferentes, o host fica em conflito e toda
+conexão é recusada até a identidade ser removida e confirmada de novo.
 
-### A `hostVerifier` trap worth knowing
+### Uma armadilha do `hostVerifier`
 
-`ssh2` calls the verifier like this:
+O `ssh2` chama o verificador assim:
 
 ```js
 const ret = hostVerifier(key, verify);
 if (ret !== undefined) verify(ret);
 ```
 
-So if the function **returns** anything other than `undefined`, `ssh2` resolves
-verification immediately with that value. Writing the callback as an expression
-arrow would hand back the pending `Promise`, `ssh2` would call `verify(Promise)`,
-and since a Promise is not `false` the host would be **accepted with no
-verification at all**. The failure would be silent: no error, just the check
-quietly ceasing to exist. That is why the callback uses a block body and returns
-nothing.
+Ou seja: se a função **retornar** qualquer valor diferente de `undefined`, o
+`ssh2` resolve a verificação imediatamente com esse valor. Escrever o callback
+como arrow de expressão devolveria a `Promise` pendente, o `ssh2` chamaria
+`verify(Promise)`, e como uma Promise não é `false`, o host seria **aceito sem
+verificação alguma**. A falha seria silenciosa: nenhum erro, apenas a checagem
+deixando de existir. Por isso o callback usa corpo em bloco e não retorna nada.
 
 ---
 
-## 4. Renderer isolation and CSP
+## 4. Isolamento do Renderer e CSP
 
-Host verification guards against a fake server. This section covers the opposite
-direction: keeping untrusted code from running inside the window itself.
+A verificação de host protege contra um servidor falso. Esta seção trata do lado
+oposto: impedir que código não confiável execute dentro da própria janela.
 
-The renderer has access to `window.terminalAPI.sendData()`. Arbitrary script
-running there cannot reach Node — `contextIsolation` prevents that — but it can
-reach the bridge, and therefore **type commands into the live SSH session**. The
-surface that matters here is not the filesystem, it is the user's terminal.
+O Renderer tem acesso a `window.terminalAPI.sendData()`. Script arbitrário
+executando ali não alcança o Node — o `contextIsolation` impede isso — mas
+alcança a ponte, e portanto consegue **digitar comandos na sessão SSH ativa**.
+A superfície relevante não é o sistema de arquivos, é o terminal do usuário.
 
-Two measures close this off:
+Duas medidas fecham isso:
 
-**Local assets, not a CDN.** `xterm.js` and `FitAddon` are loaded from
-`node_modules` rather than a CDN. Fetching your own executable code over the
-network with no integrity check is the same class of problem host verification
-solves, just from the other side: a compromised CDN or an intercepted request
-injects JavaScript straight into the renderer. As a side effect the app works
-offline — which matters for an SSH client, since plenty of SSH-administered
-servers sit on restricted networks.
+**Assets locais, não CDN.** O `xterm.js` e o `FitAddon` são carregados do
+`node_modules`, não de um CDN. Baixar o próprio código executável pela rede, sem
+verificação de integridade, é a mesma classe de problema que a verificação de
+host resolve, só do outro lado: um CDN comprometido ou uma requisição
+interceptada injetam JavaScript direto no Renderer. Como efeito colateral, o app
+passa a funcionar offline — relevante para um cliente SSH, já que muitos
+servidores administrados por SSH estão em redes restritas.
 
-**A restrictive Content Security Policy**, declared as a `<meta>` tag in
-`index.html`:
+**Content Security Policy restritiva**, declarada em `<meta>` no `index.html`:
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 font-src 'self'; img-src 'self' data:
 ```
 
-`default-src 'none'` denies everything by default and each directive grants the
-minimum. The absence of `connect-src` is deliberate and follows directly from the
-architecture: the renderer makes no network requests at all, because the SSH
-socket lives in the main process.
+`default-src 'none'` nega tudo por padrão e cada diretiva libera o mínimo.
+A ausência de `connect-src` é intencional e é uma consequência direta da
+arquitetura: o Renderer não faz requisição de rede alguma, porque o socket SSH
+vive no processo principal.
 
-The one loose grant is `'unsafe-inline'` in `style-src`, and it is required:
-`xterm.js` creates two `<style>` elements at runtime, one for terminal dimensions
-and one for the theme. Script-injected `<style>` elements are blocked by CSP
-without that grant, and since the library creates them there is no way to use a
-nonce. The exception permits inline CSS, not code execution — far less serious
-than the equivalent in `script-src`.
+A única permissão frouxa é `'unsafe-inline'` em `style-src`, e é necessária: o
+`xterm.js` cria dois elementos `<style>` em tempo de execução, um para as
+dimensões do terminal e outro para o tema. Elementos `<style>` injetados por
+script são bloqueados pelo CSP sem essa permissão, e como quem os cria é a
+biblioteca, não há como usar nonce. A exceção libera CSS inline, não execução de
+código — bem menos grave que o equivalente em `script-src`.
 
-> Electron logs a console warning when the renderer has no CSP. The warning notes
-> that it stops appearing once the app is packaged, which is true — but it is only
-> the warning that goes away, not the risk.
+> O Electron emite um aviso no console quando o Renderer não tem CSP. O aviso
+> informa que não aparece mais no app empacotado, o que é verdade — mas é só o
+> aviso que desaparece, não o risco.
 
-### The window only shows the app
+### A janela só mostra o app
 
-CSP and `contextIsolation` protect the code *of* `index.html`. What was missing
-was stopping **another document** from taking over the window: the preload
-exposes `window.terminalAPI` to any page loaded in it. Before this fix, sending
-the window to any `.html` file — dragging the file onto the window is enough —
-gave that page all 21 bridge methods. Reproduced: the page sent a command into
-the live SSH session and the server received it.
+CSP e `contextIsolation` protegem o código *do* `index.html`. Faltava impedir que
+**outro documento** ocupasse a janela: o preload expõe `window.terminalAPI` a
+qualquer página carregada nela. Antes desta correção, levar a janela para um
+`.html` qualquer — arrastar o arquivo para a janela basta — dava a essa página
+os 21 métodos da ponte. Reproduzido: a página enviou um comando para a sessão
+SSH ativa e o servidor o recebeu.
 
-The defences live in `src/main/security.js` and apply to every `webContents` in
-the app (`app.on('web-contents-created')`):
+As defesas ficam em `src/main/security.js` e valem para todo `webContents` do
+app (`app.on('web-contents-created')`):
 
-| Defence | Blocks |
+| Defesa | Bloqueia |
 | --- | --- |
-| `will-navigate` / `will-redirect` cancelled | Links, `location.href`, forms and files dropped onto the window |
-| `setWindowOpenHandler` → `deny` | `window.open` and `target` links, including xterm.js's default hyperlink handler |
-| `will-attach-webview` cancelled | `<webview>`, already disabled by default |
-| `setPermissionRequestHandler` → deny all | Camera, microphone, notifications, clipboard reads |
-| IPC accepted only from the main frame at the app's URL (`event.senderFrame`) | Second layer: even if a foreign document reached the window, the bridge would ignore it |
-| `sendToRenderer` checks the window's URL | Terminal output and tunnel events never go to another document |
+| `will-navigate` / `will-redirect` cancelados | Links, `location.href`, formulários e arquivos arrastados para a janela |
+| `setWindowOpenHandler` → `deny` | `window.open` e links com `target`, inclusive o handler padrão de hyperlinks do xterm.js |
+| `will-attach-webview` cancelado | `<webview>`, que já vem desabilitado |
+| `setPermissionRequestHandler` → nega tudo | Câmera, microfone, notificações, leitura da área de transferência |
+| IPC só do frame principal com a URL do app (`event.senderFrame`) | Segunda camada: mesmo que um documento estranho chegue à janela, a ponte o ignora |
+| `sendToRenderer` confere a URL da janela | Saída do terminal e eventos de túnel nunca vão para outro documento |
 
-These are items 5, 13, 14 and 17 of the
-[Electron security checklist](https://www.electronjs.org/docs/latest/tutorial/security).
+São os itens 5, 13, 14 e 17 do
+[checklist de segurança do Electron](https://www.electronjs.org/docs/latest/tutorial/security).
 
-### Links in the terminal
+### Links no terminal
 
-The server can print hyperlinks (the OSC 8 sequence) whose visible text and
-destination differ. xterm.js's default handler would open them in a window of the
-app itself. Here a click goes to the main process, which:
+O servidor pode imprimir hyperlinks (sequência OSC 8) em que o texto visível e o
+destino são diferentes. O handler padrão do xterm.js os abriria numa janela do
+próprio app. Aqui o clique vai ao processo principal, que:
 
-1. accepts only `http:` and `https:` — `file:`, `javascript:` and protocols
-   registered by other programs (`ms-msdt:`, `vscode:`...) are refused;
-2. refuses URLs with embedded credentials (`https://bank.com@malicious.com`
-   opens `malicious.com`);
-3. shows the real URL in a native confirmation;
-4. opens it in the system browser with `shell.openExternal`.
+1. aceita só `http:` e `https:` — `file:`, `javascript:` e protocolos registrados
+   por outros programas (`ms-msdt:`, `vscode:`...) são recusados;
+2. recusa URLs com credencial embutida (`https://banco.com.br@malicioso.com`
+   abre `malicioso.com`);
+3. mostra a URL real numa confirmação nativa;
+4. abre no navegador do sistema com `shell.openExternal`.
 
-`npm run test:electron` opens the real app in a hidden window and repeats the
-attacks: navigation, `location.replace`, `window.open` and permission requests.
-Each one must fail.
-
----
-
-## 5. Preferences panel
-
-The **Options** tab customizes the terminal's appearance and behaviour: colour
-palette (six presets, plus all 21 colours editable individually), font family,
-size, weight, line height and letter spacing, cursor style and blink, and
-behaviours such as scrollback, tab width and minimum contrast.
-
-Changes apply live, to both the main terminal and a preview, and persist to
-`settings.json` in the app's data directory.
-
-### Validation at the boundary
-
-Preferences leave the UI, go to disk, and come back feeding `xterm.js` options
-directly. That makes them untrusted input along two paths: the file can be
-hand-edited or corrupted, and an invalid value reaching `xterm.js` breaks
-rendering.
-
-So all validation lives in the main process, in `sanitize()`, not in the
-renderer. Numbers are range-checked, enums checked against known lists, colours
-against hexadecimal, and the font family against a restricted character set — it
-ends up inside CSS, so `monospace; } body { display:none } .x {` cannot get
-through. Anything unrecognised falls back to the default instead of propagating.
-
-`save` returns the already-normalised version, and the UI adopts what came back
-rather than what it sent. Typing 999999999 into scrollback makes the field show
-1000.
-
-### Two xterm.js details that shaped the code
-
-**The `theme` object is replaced, not merged.** Sending a partial theme wipes the
-colours left out, so `sanitize()` always completes all 21 keys from the base
-palette before handing it over.
-
-**Changing the font does not resize by itself.** Altering size, line height or
-letter spacing changes how many columns and rows fit, but `fit()` has to be
-called — and the remote PTY has to be told via `resize()`, or full-screen
-programs keep drawing at the old dimensions. It is the same lesson as window
-resizing, arriving by a different route.
-
-The preview is created the first time the tab is opened, and the main terminal
-only refits when you return to its tab: `xterm.js` measures incorrectly inside a
-hidden container.
+`npm run test:electron` abre o app real numa janela oculta e repete os ataques:
+navegação, `location.replace`, `window.open` e pedidos de permissão. Cada um
+precisa falhar.
 
 ---
 
-## 6. Local port forwarding (tunnels)
+## 5. Painel de preferências
 
-The **Túneis** tab does what `ssh -L` does: a port on this machine leads to a
-destination the **server** can reach, through the SSH session that is already
-open.
+A aba **Options** permite customizar a aparência e o comportamento do terminal:
+paleta de cores (seis prontas, mais as 21 cores editáveis uma a uma), família,
+tamanho, peso, altura de linha e espaçamento da fonte, estilo e piscar do cursor,
+e comportamentos como histórico, largura do tab e contraste mínimo.
 
-The typical case is a database that, correctly, is not exposed to the internet.
-The PostgreSQL on a VPS listens only on `127.0.0.1` there, and the firewall
-allows nothing but port 22. With a `5433 → 127.0.0.1:5432` tunnel, DBeaver or
-`psql` on this machine connect to `127.0.0.1:5433` as if the database were
-local:
+As mudanças são aplicadas ao vivo, no terminal principal e numa
+pré-visualização, e persistem em `settings.json` no diretório de dados do app.
+
+### Validação na fronteira
+
+As preferências saem da interface, vão para o disco e voltam alimentando
+diretamente as opções do `xterm.js`. São, portanto, entrada não confiável por
+dois caminhos: o arquivo pode ser editado à mão ou corromper, e um valor
+inválido chegando ao `xterm.js` quebra a renderização.
+
+Por isso toda a validação vive no processo principal, em `sanitize()`, e não no
+Renderer. Números são checados por faixa, enumerações contra listas conhecidas,
+cores contra hexadecimal, e a família da fonte contra um conjunto restrito de
+caracteres — ela termina dentro de CSS, então `monospace; } body { display:none
+} .x {` não pode passar. O que não é reconhecido volta ao padrão em vez de
+propagar.
+
+O `save` devolve a versão já normalizada, e a interface adota o que voltou em
+vez do que enviou. Digitar 999999999 no histórico faz o campo mostrar 1000.
+
+### Dois detalhes do xterm.js que moldaram o código
+
+**O objeto `theme` é substituído, não mesclado.** Enviar um tema parcial apaga
+as cores que ficaram de fora, então `sanitize()` sempre completa as 21 chaves a
+partir da paleta base antes de entregar.
+
+**Mudar a fonte não redimensiona sozinho.** Alterar tamanho, altura de linha ou
+espaçamento muda quantas colunas e linhas cabem, mas o `fit()` precisa ser
+chamado — e o PTY remoto precisa ser avisado com `resize()`, ou programas de
+tela cheia continuam desenhando nas dimensões antigas. É a mesma lição do
+redimensionamento de janela, por outro caminho.
+
+A pré-visualização é criada na primeira vez que a aba é aberta, e o terminal
+principal só refaz o `fit` ao voltar para a aba dele: o `xterm.js` mede errado
+dentro de um container oculto.
+
+---
+
+## 6. Túneis (port forwarding local)
+
+A aba **Túneis** faz o mesmo que `ssh -L`: uma porta nesta máquina passa a levar
+até um destino que o **servidor** alcança, pela sessão SSH já aberta.
+
+O caso típico é um banco de dados que, corretamente, não está exposto à
+internet. O PostgreSQL de um VPS escuta só em `127.0.0.1` lá dentro e o firewall
+libera apenas a porta 22. Com o túnel `5433 → 127.0.0.1:5432`, o DBeaver ou o
+`psql` desta máquina conectam em `127.0.0.1:5433` como se o banco fosse local:
 
 ```
-This machine                                        Server
+Esta máquina                                        Servidor
 ┌──────────────────────┐                         ┌───────────────────────────┐
 │ psql / DBeaver       │                         │                           │
-│   → 127.0.0.1:5433 ──┼── SSH session (port 22) ┼→ sshd → 127.0.0.1:5432    │
-│   (tunnel listens)   │   all of it encrypted   │          (PostgreSQL)     │
+│   → 127.0.0.1:5433 ──┼── sessão SSH (porta 22) ┼→ sshd → 127.0.0.1:5432    │
+│     (túnel escuta)   │   tudo criptografado    │          (PostgreSQL)     │
 └──────────────────────┘                         └───────────────────────────┘
 ```
 
-The destination is resolved **from the server's point of view**: `127.0.0.1`
-there is the server itself, and it can also be another machine on the server's
-private network (the SSH server acting as a bastion).
+O destino é resolvido **do ponto de vista do servidor**: `127.0.0.1` ali é o
+próprio servidor, e também pode ser outra máquina da rede privada dele (o
+servidor SSH funciona como bastion).
 
-### How it works
+### Como funciona
 
-Each tunnel is a local TCP server (`net.createServer`). For every accepted
-connection, `PortForwarder` opens a `direct-tcpip` channel (RFC 4254, section
-7.2) on the existing session with `client.forwardOut()` and joins both sides
-with `pipe()`. Eight pooled DBeaver connections are eight channels multiplexed
-over one SSH connection, with no extra logins.
+Cada túnel é um servidor TCP local (`net.createServer`). Para cada conexão
+aceita, o `PortForwarder` abre um canal `direct-tcpip` (RFC 4254, seção 7.2) na
+sessão existente com `client.forwardOut()` e liga os dois lados com `pipe()`.
+Oito conexões do pool do DBeaver são oito canais multiplexados na mesma conexão
+SSH, sem nenhum login novo.
 
-### Decisions
+### Decisões
 
-| Decision | Why |
+| Decisão | Por quê |
 | --- | --- |
-| **Always** listens on `127.0.0.1`, with no UI option to change it | On `0.0.0.0`, any machine on the local network (café Wi-Fi, office LAN) could use the user's SSH session with no credentials at all. It is also OpenSSH's default |
-| The renderer sends only local port, destination host and destination port | Validation and the bind address are decided in the main process. Even a compromised renderer cannot open a port to the network — the same reasoning as the CSP in section 4 |
-| Tunnels only after authentication | The forwarder receives the client on `ready`: no tunnel ever uses a session whose host identity has not been verified |
-| Session gone, tunnels gone | Disconnecting, a network error or the server ending the session closes every listener and connection. No port is left listening with no session behind it |
-| One failed connection does not kill the tunnel | If the destination refuses (database stopped), only that socket closes, with the cause shown. The next attempt reuses the tunnel |
-| `pipe()` in both directions | Backpressure: when one side is slow (a big `SELECT` to a slow client), the other is paused instead of buffering in memory |
-| `allowHalfOpen: true` on the local server | A client that finishes sending (half-close) still needs to receive the reply. Without it Node closes both directions on the first FIN and the reply is lost — caught by the tests |
-| Translated errors | `EADDRINUSE` becomes "port 5432 is already in use, try 5433"; protocol refusal codes become the likely cause (`AllowTcpForwarding` disabled, service down at the destination) |
-| No traffic in logs | The UI only receives connection and byte counts. The traffic may carry database rows and passwords |
+| Escuta **sempre** em `127.0.0.1`, sem opção na interface | Em `0.0.0.0`, qualquer máquina da rede local (Wi-Fi de café, rede do trabalho) usaria a sessão SSH do usuário sem credencial nenhuma. É também o padrão do OpenSSH |
+| O Renderer envia só porta local, host e porta de destino | Validação e endereço de escuta são decididos no processo principal. Mesmo um Renderer comprometido não abre uma porta para a rede — o mesmo raciocínio do CSP da seção 4 |
+| Túneis só depois da autenticação | O forwarder recebe o cliente no evento `ready`: nenhum túnel usa uma sessão cuja identidade de host não foi verificada |
+| A sessão caiu, os túneis caem | Desconectar, erro de rede ou servidor encerrando a sessão fecham todos os listeners e conexões. Nenhuma porta fica escutando sem sessão por trás |
+| Falha em uma conexão não derruba o túnel | Se o destino recusa (banco parado), só aquele socket fecha, com a causa na tela. A próxima tentativa usa o mesmo túnel |
+| `pipe()` nos dois sentidos | Backpressure: com um lado lento (um `SELECT` grande para um cliente lento), o outro é pausado em vez de acumular dados na memória |
+| `allowHalfOpen: true` no servidor local | Um cliente que termina de enviar (half-close) ainda precisa receber a resposta. Sem isso o Node fecha os dois sentidos no primeiro FIN e a resposta se perde — encontrado pelos testes |
+| Mensagens traduzidas | `EADDRINUSE` vira "a porta 5432 já está em uso, tente 5433"; os códigos de recusa do protocolo viram a causa provável (`AllowTcpForwarding` desligado, serviço parado no destino) |
+| Nenhum conteúdo em log | A interface recebe só contagem de conexões e bytes. O tráfego pode conter dados do banco e senhas |
 
-Tunnel events are not written to the terminal: with a live session, local text
-in the middle of remote output would corrupt full-screen programs such as `vim`.
-A counter on the tab shows how many tunnels are open.
+Os eventos de túnel não são escritos no terminal: com uma sessão ativa, texto
+local no meio da saída remota corromperia a tela de programas como `vim`. Um
+contador na aba mostra quantos túneis estão abertos.
 
-### Tests
+### Testes
 
-`test/port-forwarder.test.js` uses a fake SSH client whose `forwardOut` connects
-straight to an echo server. It covers validation, 8 MiB passing through with a
-matching sha256, 12 concurrent connections, data sent before the channel opens,
-the port refusing connections on the machine's network interface, an isolated
-channel failure, a busy port, and the port being released on close.
+`test/port-forwarder.test.js` usa um cliente SSH falso, cujo `forwardOut` liga
+direto num servidor de eco. Cobre validação, 8 MiB atravessando com sha256
+conferido, 12 conexões simultâneas, dados enviados antes de o canal abrir, a
+porta recusando conexões pela interface de rede da máquina, falha de canal
+isolada, porta ocupada e liberação da porta ao fechar.
 
-`test/port-forwarder.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`)
-and connects with the real `SshService` — handshake, host verification and
-authentication included. It covers traffic over real `direct-tcpip` channels,
-multiplexing, both protocol refusal codes, and tunnels closing when the
-connection drops.
+`test/port-forwarder.ssh.test.js` sobe um servidor SSH em memória
+(`ssh2.Server`) e conecta com o `SshService` real — handshake, verificação de
+host e autenticação incluídos. Cobre tráfego por canais `direct-tcpip` de
+verdade, multiplexação, os dois códigos de recusa do protocolo e o fechamento
+dos túneis quando a conexão cai.
 
-To check by hand against a real server:
+Para conferir à mão contra um servidor real:
 
 ```bash
-psql -h 127.0.0.1 -p 5433 -U <user> <database>
-netstat -an | findstr 5433      # Windows: must show 127.0.0.1:5433, never 0.0.0.0:5433
+psql -h 127.0.0.1 -p 5433 -U <usuario> <banco>
+netstat -an | findstr 5433      # Windows: deve aparecer 127.0.0.1:5433, nunca 0.0.0.0:5433
 ```
 
 ---
 
-## 7. Files (SFTP)
+## 7. Arquivos (SFTP)
 
-The **Files** tab browses and transfers files on the server over the SFTP
-subsystem, on the **same SSH session** as the terminal: no second login, no
-extra port. The layout follows clients such as Bitvise: two panes side by side,
-plus sub-tabs for the queues and the log.
+A aba **Arquivos** navega e transfere arquivos no servidor pelo subsistema
+SFTP, na **mesma sessão SSH** do terminal: nenhum login novo, nenhuma porta a
+mais. O layout segue clientes como o Bitvise: dois painéis lado a lado, mais
+sub-abas para as filas e o log.
 
 ```
-┌ Browse │ Upload queue │ Download queue │ Log ┐
+┌ Navegar │ Fila de envio │ Fila de download │ Log ┐
 ├──────────────────────────┬──────────────────────────┤
-│ Local files      Filter: │ Remote files     Filter: │
-│ ← → ↑ ■ ⟳ ⌂ + ⇡ [path]   │ ← → ↑ ■ ⟳ ⌂ + ⇣ [path]   │
-│ Name  Size  Type  Mod.   │ Name  Size  Type  Perm.  │
+│ Arquivos locais  Filtro: │ Arquivos remotos Filtro: │
+│ ← → ↑ ■ ⟳ ⌂ + ⇡ [caminho]│ ← → ↑ ■ ⟳ ⌂ + ⇣ [caminho]│
+│ Nome  Tam.  Tipo  Modif. │ Nome  Tam.  Tipo  Perm.  │
 │ ...                      │ ...                      │
-│ 4 items · 1 selected     │ 7 items                  │
+│ 4 itens · 1 selecionado  │ 7 itens                  │
 └──────────────────────────┴──────────────────────────┘
 ```
 
-- **Browse:** back/forward, up, stop, refresh, home, new folder and an editable
-  path in each pane. Sortable columns (folders always first), wildcard filter
-  (`*.log`, `rep?rt`), type by extension, local attributes (R/H) and remote
-  permissions (`drwxr-xr-x`). A draggable splitter between the panes.
-- **Transfer:** double-click or Enter on a file, the ⇡/⇣ toolbar button,
-  Ctrl+Enter, or drag items from one pane to the other — including onto a
-  specific folder. Folders go whole.
-- **Selection and keyboard:** Ctrl/Shift+click, Ctrl+A, arrows, Enter,
-  Backspace or Alt+↑ (up), Alt+←/→ (history), F2 (rename), F5 (refresh), F7
-  (new folder), Del (delete), Tab (other pane). Right-click context menu.
-- **Queues:** name, destination, size, progress, speed with time left and
-  status; cancel one item or everything pending, clear finished. The count
-  shows on the sub-tab and on the Files tab.
-- **Log:** every transfer, conflict, skipped item and error, timestamped.
-  Unseen errors show as a count on the sub-tab.
+- **Navegar:** voltar e avançar, subir, parar, recarregar, início, nova pasta e
+  um caminho editável em cada painel. Colunas ordenáveis (pastas sempre
+  primeiro), filtro com curinga (`*.log`, `rel?torio`), tipo pela extensão,
+  atributos locais (R/H) e permissões remotas (`drwxr-xr-x`). Divisória
+  arrastável entre os painéis.
+- **Transferir:** duplo clique ou Enter num arquivo, o botão ⇡/⇣ da barra,
+  Ctrl+Enter, ou arrastar itens de um painel para o outro — inclusive para
+  dentro de uma pasta específica. Pastas vão inteiras.
+- **Seleção e teclado:** Ctrl/Shift+clique, Ctrl+A, setas, Enter, Backspace ou
+  Alt+↑ (subir), Alt+←/→ (histórico), F2 (renomear), F5 (recarregar), F7 (nova
+  pasta), Del (apagar), Tab (outro painel). Menu de contexto no clique direito.
+- **Filas:** nome, destino, tamanho, progresso, velocidade com tempo restante e
+  estado; cancelar um item ou tudo que está pendente, limpar os concluídos. A
+  contagem aparece na sub-aba e na aba Arquivos.
+- **Log:** cada transferência, conflito, item pulado e erro, com horário. Erros
+  ainda não vistos aparecem como contagem na sub-aba.
 
-### Where the trust boundary sits
+### Onde fica a fronteira de confiança
 
-A local pane means the renderer has to talk about local paths — which the first
-version avoided entirely. The rule is now: **the renderer may name local paths,
-but the main process only accepts those inside a folder the user authorized in
-a native dialog.**
+Um painel local significa que o Renderer passa a falar de caminhos locais — o
+que a primeira versão evitava por completo. A regra agora é: **o Renderer pode
+nomear caminhos locais, mas o processo principal só aceita os que estão dentro
+de uma pasta que o usuário autorizou num diálogo nativo.**
 
-- **Authorized folders.** "Open folder..." opens the system picker; the chosen
-  folder becomes a root, saved in `local-roots.json`. There is no way to
-  authorize a folder through the bridge: the renderer can only ask for the
-  dialog or **remove** an authorization. The drive root and sensitive locations
-  cannot be authorized.
-- **Containment checked twice:** on the path as written and again after
-  `realpath`. A link or junction inside the authorized folder that points out of
-  it is refused — and folder uploads do not follow links at all.
-- **Protected locations** stay blocked even inside an authorized folder:
+- **Pastas autorizadas.** "Abrir pasta..." abre o seletor do sistema; a pasta
+  escolhida vira uma raiz, guardada em `local-roots.json`. Não há como
+  autorizar uma pasta pela ponte: o Renderer só consegue pedir o diálogo ou
+  **remover** uma autorização. A raiz do disco e locais sensíveis não podem ser
+  autorizados.
+- **Contenção conferida duas vezes:** pelo caminho escrito e de novo depois do
+  `realpath`. Um link ou junction dentro da pasta autorizada que aponte para
+  fora dela é recusado — e envio de pasta não segue link nenhum.
+- **Locais protegidos** seguem bloqueados mesmo dentro de uma pasta autorizada:
   `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `AppData`, `.git-credentials`,
-  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, system folders.
-- **Names coming from the server** are treated as hostile (the CVE-2019-6111
-  class, where the server chooses the name of the file written on the client):
-  separators, `..`, Windows reserved names, `:`, trailing dot or space, control
-  and bidi-override characters. The UI shows those entries with a warning and
-  the invisible character made visible (`invoice⟨U+202E⟩fdp.exe`); the queue
-  refuses them even when asked directly through the bridge; and the final
-  destination is checked a second time before anything is written.
-- **Deleting** always asks for a native confirmation listing the paths. Locally
-  it goes to the Recycle Bin (`shell.trashItem`); the authorized folder itself
-  cannot be deleted or renamed.
-- "Download as..." and "Upload from another folder..." remain available through
-  native dialogs, for files outside the authorized folders.
+  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, pastas de sistema.
+- **Nomes vindos do servidor** são tratados como hostis (a classe do
+  CVE-2019-6111, em que o servidor escolhe o nome do arquivo gravado no
+  cliente): separadores, `..`, nomes reservados do Windows, `:`, ponto ou
+  espaço no fim, caracteres de controle e de inversão de direção. A interface
+  mostra essas entradas com aviso e o caractere invisível à vista
+  (`fatura⟨U+202E⟩fdp.exe`); a fila as recusa mesmo quando pedidas direto pela
+  ponte; e o destino final é conferido mais uma vez antes de qualquer gravação.
+- **Apagar** sempre pede confirmação nativa listando os caminhos. Localmente
+  vai para a Lixeira (`shell.trashItem`); a pasta autorizada em si não pode ser
+  apagada nem renomeada.
+- "Baixar como..." e "Enviar de outra pasta..." continuam disponíveis por
+  diálogos nativos, para arquivos fora das pastas autorizadas.
 
-`test/sftp-ui.electron.js` does exactly what a compromised renderer would — calls
-the bridge directly with `/etc`, the folder above the authorized one, `.ssh` and
-`CON` — and checks that nothing gets through.
+`test/sftp-ui.electron.js` faz exatamente o que um Renderer comprometido faria
+— chama a ponte direto com `/etc`, a pasta acima da autorizada, `.ssh` e `CON`
+— e confere que nada passa.
 
-### Decisions
+### Decisões
 
-| Decision | Why |
+| Decisão | Por quê |
 | --- | --- |
-| **Always** listens on `127.0.0.1`, with no UI option to change it | On `0.0.0.0`, any machine on the local network (café Wi-Fi, office LAN) could use the user's SSH session with no credentials at all. It is also OpenSSH's default |
-| The renderer sends only local port, destination host and destination port | Validation and the bind address are decided in the main process. Even a compromised renderer cannot open a port to the network — the same reasoning as the CSP in section 4 |
-| Tunnels only after authentication | The forwarder receives the client on `ready`: no tunnel ever uses a session whose host identity has not been verified |
-| Session gone, tunnels gone | Disconnecting, a network error or the server ending the session closes every listener and connection. No port is left listening with no session behind it |
-| One failed connection does not kill the tunnel | If the destination refuses (database stopped), only that socket closes, with the cause shown. The next attempt reuses the tunnel |
-| `pipe()` in both directions | Backpressure: when one side is slow (a big `SELECT` to a slow client), the other is paused instead of buffering in memory |
-| `allowHalfOpen: true` on the local server | A client that finishes sending (half-close) still needs to receive the reply. Without it Node closes both directions on the first FIN and the reply is lost — caught by the tests |
-| Translated errors | `EADDRINUSE` becomes "port 5432 is already in use, try 5433"; protocol refusal codes become the likely cause (`AllowTcpForwarding` disabled, service down at the destination) |
-| No traffic in logs | The UI only receives connection and byte counts. The traffic may carry database rows and passwords |
+| Caminho local só dentro de pasta autorizada por diálogo nativo | É o que impede um Renderer comprometido de exfiltrar `~/.ssh/id_rsa` ou sobrescrever um arquivo local. A escolha da pasta é sempre do usuário, numa janela que o app não desenha |
+| Conflito pergunta em diálogo nativo | Substituir, manter os dois (`nome (1).ext`), pular ou cancelar o lote, com "fazer o mesmo no resto". Os diálogos são serializados: duas transferências nunca empilham perguntas |
+| Resumo antes de lotes grandes | Pasta com mais de 200 arquivos, ou com itens que serão pulados, mostra contagem, tamanho e motivos antes de começar |
+| A fila roda 2 transferências por vez | Abaixo do limite de 4 do serviço, deixando canal livre para listar e navegar enquanto a fila corre |
+| Nome de item é **nome**, não caminho | `mkdir` e `rename` recusam `/`, `.` e `..`. Sem isso, "renomear para `../../etc/passwd`" sairia da pasta à vista. Só a navegação muda de pasta, e sempre pelo caminho que o servidor devolveu |
+| Download grava em `.part` e só renomeia no fim | Com o tamanho conferido **no disco**, não no contador de bytes lidos. Um download interrompido não deixa arquivo truncado com o nome final, nem destrói um arquivo anterior no mesmo lugar |
+| Envio é exclusivo por padrão (`wx`) | Sem corrida entre checar e gravar. Se o arquivo existe, o processo principal pergunta em diálogo nativo e só então reenvia com `w` |
+| Envio que falha não deixa sobra | O arquivo remoto é removido — exceto quando a falha foi "já existe", caso em que o arquivo é de outra pessoa e não se toca nele |
+| Apagar pasta exige pasta vazia | Exclusão recursiva por engano é irreversível. Além disso, toda exclusão passa por confirmação nativa que mostra o caminho inteiro — o app não depende de a interface ter perguntado |
+| Confirmação no processo principal, não na interface | A mesma razão do diálogo de links da seção 4: o processo principal mostra o que realmente vai acontecer, e não o que o Renderer afirma |
+| Link simbólico mostra o tipo do **destino** | Um link para pasta precisa ser navegável. O `stat` é resolvido para até 500 entradas por listagem; link quebrado aparece como "outro" em vez de quebrar a tela |
+| Listagem limitada a 5000 entradas | Uma pasta com milhões de arquivos travaria a interface. O corte é informado na tela |
+| Máximo de 4 transferências simultâneas | Mantém o canal utilizável e o progresso legível |
+| Progresso limitado a 4 atualizações por segundo | Uma transferência grande gera milhares de eventos por segundo; o mesmo raciocínio do contador dos túneis |
+| Mensagens traduzidas | Os códigos de status do protocolo viram causa provável: `NO_SUCH_FILE` vira "o caminho não existe", e um servidor sem o subsistema aponta para `Subsystem sftp` no `sshd_config` |
 
-Tunnel events are not written to the terminal: with a live session, local text
-in the middle of remote output would corrupt full-screen programs such as `vim`.
-A counter on the tab shows how many tunnels are open.
+### Uma armadilha do `WriteStream` do `ssh2`
 
-### Tests
+Uma transferência só pode ser dada como concluída quando o **destino** fecha de
+verdade. O caminho óbvio — esperar `finish` ou checar `writableFinished` — não
+funciona aqui: a `WriteStream` do `ssh2` nasce com `emitClose: false` e chama
+`destroy()` dentro de `_final`, **antes** do callback, o que suprime o evento
+`finish` por completo. Em `close`, `writableFinished` é sempre `false`, e um fim
+normal fica indistinguível de um cancelamento.
 
-`test/port-forwarder.test.js` uses a fake SSH client whose `forwardOut` connects
-straight to an echo server. It covers validation, 8 MiB passing through with a
-matching sha256, 12 concurrent connections, data sent before the channel opens,
-the port refusing connections on the machine's network interface, an isolated
-channel failure, a busy port, and the port being released on close.
+Em compensação, ela só emite `close` quando o servidor confirmou o fechamento
+do arquivo remoto; se falhar, vem `error`. Daí o critério adotado: a origem
+terminou (`end`), o destino fechou limpo (`close`) e nenhum cancelamento foi
+pedido — e quem confere se o conteúdo chegou inteiro é o chamador, comparando
+bytes com o tamanho esperado. Era exatamente este ponto que fazia todo envio
+terminar como "transferência interrompida" apesar de o arquivo chegar correto.
 
-`test/port-forwarder.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`)
-and connects with the real `SshService` — handshake, host verification and
-authentication included. It covers traffic over real `direct-tcpip` channels,
-multiplexing, both protocol refusal codes, and tunnels closing when the
-connection drops.
+### Testes
 
-To check by hand against a real server:
+`test/sftp.test.js` roda em Node puro, sem servidor: validação de caminhos e
+nomes (13 casos de nome recusados, travessia de diretório incluída), tradução
+dos códigos de status, limite de transferências e a garantia de que a validação
+acontece **antes** de o canal SFTP ser aberto.
+
+`test/sftp.ssh.test.js` sobe um servidor SSH em memória (`ssh2.Server`) com um
+subsistema SFTP apoiado numa pasta temporária real — um servidor de verdade,
+implementando os pedidos do protocolo sobre `fs`, não um dublê de chamadas.
+Conecta com o `SshService` real e cobre listagem, links simbólicos, criar,
+renomear e apagar, 3 MiB em cada sentido com sha256 conferido, 4 transferências
+simultâneas, cancelamento sem deixar arquivo pela metade, recusa de permissão
+pelo servidor, servidor sem o subsistema e queda da conexão no meio de uma
+transferência.
+
+`test/local-files.test.js` e `test/transfer-queue.ssh.test.js` cobrem as pastas
+autorizadas, as regras de nome e as filas. As defesas principais foram
+conferidas por mutação: desligar a checagem de nome na fila, a contenção depois
+do `realpath` ou a checagem de destino faz algum teste falhar.
+
+---
+
+## 8. Conexões salvas
+
+O seletor **Perfil** na barra de conexão guarda nome, host, porta e usuário.
+Escolher um preenche os campos e põe o cursor no campo de senha.
+
+### A senha nunca é guardada
+
+Não cifrada, não ofuscada, não opcionalmente. Não há cifra no
+`profile-store.js`, nem campo para segredo, nem caminho que leve um a disco. Um
+perfil é um atalho de digitação; a senha é digitada a cada conexão.
+
+É uma troca deliberada. O `safeStorage` — DPAPI no Windows, Keychain no macOS,
+chaveiro da sessão no Linux — protegeria a senha guardada contra quem lê o
+disco, mas não contra código rodando como o mesmo usuário do sistema, que pede
+a decifra ao SO exatamente como o app faz. E depende de haver um chaveiro: sem
+ele, o Chromium cai num backend que embaralha com uma chave fixa e publicada, o
+que significaria guardar a senha quase em claro enquanto a interface dissesse o
+contrário. Não guardar é a única garantia que vale independentemente de
+plataforma, de configuração e de quem está logado na máquina.
+
+### Decisões
+
+| Decisão | Por quê |
+| --- | --- |
+| Nenhuma senha em disco, sob qualquer configuração | A garantia não depende de chaveiro, de ajuste nenhum nem de confiança na sessão do usuário do SO. O que não é guardado não vaza |
+| O objeto gravado é montado dos campos validados | Um `password` ou `secret` enviado junto é descartado em vez de persistido por engano — há teste para isso |
+| Um `profiles.json` da versão anterior é limpo | O segredo cifrado antigo é ignorado na leitura e some do arquivo na próxima gravação, para que atualizar o app não o deixe lá para sempre |
+| Apagar um perfil não pergunta nada | São quatro campos digitados, recriados em segundos. As confirmações nativas deste app são para perda irreversível |
+| Conectar usa sempre os campos da tela | Sem segredo guardado, passar a conexão pelo id do perfil não compraria nada: o Renderer pode mandar qualquer host de um jeito ou de outro |
+
+O arquivo é o `profiles.json` na pasta de dados do app, gravado de forma
+atômica com modo `0600`, como as identidades de host e as preferências.
+
+---
+
+## 9. Como Executar
+
+Requer Node.js 18 ou superior.
 
 ```bash
-psql -h 127.0.0.1 -p 5433 -U <user> <database>
-netstat -an | findstr 5433      # Windows: must show 127.0.0.1:5433, never 0.0.0.0:5433
-```
-
----
-
-## 7. Files (SFTP)
-
-The **Files** tab browses and transfers files on the server over the SFTP
-subsystem, on the **same SSH session** as the terminal: no second login, no
-extra port.
-
-The channel is opened on demand, on the first operation, and closed with the
-session. You can list, enter directories, download, upload, create a directory,
-rename and delete.
-
-```
-This machine                                        Server
-┌──────────────────────┐                         ┌───────────────────────────┐
-│ Files tab            │                         │                           │
-│  SFTP channel ───────┼── SSH session (port 22) ┼→ sshd → subsystem sftp    │
-│  shell channel ──────┤   the same connection   ┼→ sshd → shell PTY         │
-└──────────────────────┘                         └───────────────────────────┘
-```
-
-### Where the trust boundary sits
-
-The rule that organises the module: **remote paths come from the renderer and
-are validated; local paths never come from the renderer.**
-
-A download's destination and an upload's source come from native dialogs
-(`dialog.showSaveDialog` and `dialog.showOpenDialog`) in the main process. The
-renderer does not choose, does not suggest and never sees a local path. So a
-compromised renderer — the scenario from section 4 — cannot read or write
-arbitrary files on this machine: it can only ask, and the user decides, in a
-system window.
-
-### Decisions
-
-| Decision | Why |
-| --- | --- |
-| Local paths only inside a folder authorized via native dialog | This is what stops a compromised renderer from exfiltrating `~/.ssh/id_rsa` or overwriting a local file. Choosing the folder is always the user's call, in a window the app does not draw |
-| Conflicts ask in a native dialog | Overwrite, keep both (`name (1).ext`), skip or cancel the batch, with "do the same for the rest". Dialogs are serialized: two transfers never stack questions |
-| A summary before large batches | A folder with over 200 files, or with items that will be skipped, shows the count, size and reasons before starting |
-| Queue runs 2 transfers at a time | Under the service's limit of 4, leaving channel room to list and browse while the queue runs |
-| An item name is a **name**, not a path | `mkdir` and `rename` reject `/`, `.` and `..`. Without that, "rename to `../../etc/passwd`" would escape the directory on screen. Only navigation changes directory, and always via the path the server returned |
-| Downloads write to `.part` and are renamed at the end | With the size checked **on disk**, not against the count of bytes read. An interrupted download leaves no truncated file under the final name, and destroys no previous file in that spot |
-| Uploads are exclusive by default (`wx`) | No race between checking and writing. If the file exists, the main process asks in a native dialog and only then re-sends with `w` |
-| A failed upload leaves no remains | The remote file is removed — except when the failure was "already exists", in which case the file belongs to someone else and is left alone |
-| Deleting a directory requires it to be empty | An accidental recursive delete is irreversible. Every delete also goes through a native confirmation showing the full path — the app does not rely on the UI having asked |
-| Confirmation in the main process, not the UI | Same reason as the link dialog in section 4: the main process shows what will actually happen, not what the renderer claims |
-| A symlink shows its **target's** type | A link to a directory needs to be navigable. The `stat` is resolved for up to 500 entries per listing; a broken link shows as "other" instead of breaking the view |
-| Listings capped at 5000 entries | A directory with millions of files would freeze the UI. The cut is reported on screen |
-| At most 4 concurrent transfers | Keeps the channel usable and the progress readable |
-| Progress capped at 4 updates per second | A large transfer fires thousands of events per second; same reasoning as the tunnel counters |
-| Translated messages | Protocol status codes become a likely cause: `NO_SUCH_FILE` becomes "the path does not exist", and a server without the subsystem points at `Subsystem sftp` in `sshd_config` |
-
-### An `ssh2` `WriteStream` trap worth knowing
-
-A transfer can only be called complete once the **destination** has really
-closed. The obvious route — waiting for `finish`, or checking
-`writableFinished` — does not work here: `ssh2`'s `WriteStream` is created with
-`emitClose: false` and calls `destroy()` inside `_final`, **before** the
-callback, which suppresses the `finish` event entirely. At `close`,
-`writableFinished` is always `false`, and a normal end is indistinguishable from
-a cancellation.
-
-In exchange, it only emits `close` once the server has confirmed the remote file
-was closed; on failure, `error` arrives instead. Hence the criterion used: the
-source ended (`end`), the destination closed cleanly (`close`) and no
-cancellation was requested — and the caller is what verifies the content arrived
-whole, comparing bytes against the expected size. This was exactly what made
-every upload end as "transfer interrupted" even though the file arrived intact.
-
-### Tests
-
-`test/sftp.test.js` runs in plain Node, with no server: path and name validation
-(13 rejected name cases, directory traversal included), status-code translation,
-the transfer limit, and the guarantee that validation happens **before** the
-SFTP channel is opened.
-
-`test/sftp.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`) with an
-SFTP subsystem backed by a real temporary directory — a genuine server,
-implementing the protocol requests over `fs`, not a stub of calls. It connects
-with the real `SshService` and covers listing, symlinks, create, rename and
-delete, 3 MiB each way with sha256 verified, 4 concurrent transfers,
-cancellation leaving no half-written file, a permission refusal from the server,
-a server without the subsystem, and the connection dropping mid-transfer.
-
-`test/local-files.test.js` covers the name rules (7 valid, 18 hostile) and the
-authorized folders over real directories: persistence, refusing the drive root
-and `.ssh`, a junction pointing outside, a path with `..`, folder uploads that do
-not follow links, and download destinations with hostile names.
-
-`test/transfer-queue.ssh.test.js` runs the queue against the test server: file
-and folder downloads, a **malicious** server listing `CON`, `a:b`, `..\x` and
-`U+202E` (nothing is written outside the folder), all four conflict outcomes in
-both directions, a folder upload skipping a junction and `.ssh`, the concurrency
-limit, cancelling 48 MiB mid-transfer, and the session dropping.
-
-`test/sftp-ui.electron.js` opens the real app in Electron, with native dialogs
-swapped for scripted answers, connects through the form to the test server and
-uses the tab like a person: authorizes the folder, browses, filters, sorts,
-uploads with the button, downloads by double-click, drags a remote folder onto a
-local one, checks the queues and log, creates and renames with F7/F2, deletes
-from the context menu and disconnects. With `SHOTS=dir` it saves a screenshot of
-each step.
-
-The main defenses were checked by mutation: turning off the name check in the
-queue, the post-`realpath` containment or the destination check makes a test
-fail.
-
----
-
-## 8. Saved connections
-
-The **Profile** dropdown in the connection bar stores host, port, username
-and, optionally, the password. Picking a profile fills the fields; connecting
-with a stored password sends nothing but the profile's id.
-
-### Where the password lives
-
-`safeStorage` encrypts it with a key held by the operating system: DPAPI on
-Windows, Keychain on macOS, the session keyring on Linux. The key belongs to
-the OS user, so `profiles.json` copied to another machine decrypts to nothing.
-
-What that buys, stated honestly: it protects against someone reading the disk
-or the file. It does **not** protect against code already running as that same
-user — such a process can ask the OS to decrypt, exactly as the app does. The
-guarantee is the same one an unencrypted `~/.ssh` key gives you, no more.
-
-### The rule the module is built around
-
-**The password never leaves the main process.** `profiles:list` returns
-`hasPassword: true | false` and nothing else about the secret, not even the
-ciphertext. To connect with a stored password the renderer sends the profile
-id; `main.js` looks up host, port, username and password and hands them to
-`SshService`.
-
-That is what stops a compromised renderer from pointing a saved profile at
-another server and harvesting the password on the way: it chooses *which*
-profile to use, never where that profile points. The renderer test drives the
-connect button and asserts that nothing resembling a password crosses the
-bridge.
-
-### Decisions
-
-| Decision | Why |
-| --- | --- |
-| The renderer gets `hasPassword`, never the secret | Also not the ciphertext: handing over an encrypted blob would let a compromised renderer exfiltrate it and attack it offline, at leisure |
-| Connecting by profile ignores the renderer's host and username | Otherwise "connect with profile X, but to my server" would be a valid request, and the stored password would walk straight into it |
-| No keyring, no stored passwords | Without one, Chromium falls back to a backend called `basic_text` that scrambles with a fixed, published key. Storing an SSH password there would be storing it in the clear while the UI claimed otherwise, so the checkbox is disabled and the reason is shown |
-| Changing host, port or username drops the stored password | The password belonged to that destination. Keeping it would mean sending it to a server that never received it |
-| Unchecking "save password" erases the secret | Not merely "stops updating it" — the stored value is cleared on the next save |
-| A secret that fails to decrypt disappears quietly | A file from another machine or another OS user cannot be read. The profile survives and asks for the password instead of the app failing with nothing to act on |
-| The whole profile object is rebuilt from validated fields | A `secret` sent by the renderer alongside the rest is dropped on the floor, along with any other extra field |
-| `shouldReEncrypt` is honoured | When the OS rotates its key, `safeStorage` says so and the secret is rewritten |
-
-The file is `profiles.json` in the app's data directory, written atomically
-with mode `0600`, like the host identities and the preferences.
-
----
-
-## 9. Running it
-
-Requires Node.js 18+.
-
-```bash
-git clone https://github.com/GabRfg/ssh-terminal-prototype
 cd ssh-terminal-prototype
 npm install
 npm start
 ```
 
 ```bash
-npm test               # host, preferences, security, tunnels, SFTP, authorized folders and queues (real in-memory SSH)
-npm run test:electron  # real app: window restrictions and the Files tab end to end
+npm test               # host, preferências, segurança, túneis, SFTP, pastas autorizadas e filas (SSH real em memória)
+npm run test:electron  # app real: restrições da janela e a aba Arquivos de ponta a ponta
 ```
 
-Fill in host, port, username and password, then click **Connect**. On the first
-connection to a server, confirm the fingerprint in the dialog. Test against a
-local container or a VM you own.
+Preencha host, porta, usuário e senha e clique em **Conectar**. Na primeira
+conexão a um servidor, confirme a impressão digital no diálogo. Teste contra um
+container local ou uma VM sua.
 
-### If `npm start` fails with "Electron failed to install correctly"
+### Se o `npm start` falhar com "Electron failed to install correctly"
 
-From npm 11.20 on, install scripts are blocked by default and need per-package
-approval. The `electron` npm package is only a stub — the real binary is fetched
-by a `postinstall`. With that script blocked, `npm install` **succeeds**
-(`exit 0`, `info ok`) without downloading anything, and the failure surfaces only
-at `npm start`.
+A partir do npm 11.20, scripts de instalação ficam bloqueados por padrão e
+exigem aprovação por pacote. O pacote `electron` no npm é só um stub: o binário
+de verdade é baixado por um `postinstall`. Com o script bloqueado, o
+`npm install` **termina com sucesso** (`exit 0`, `info ok`) sem baixar nada, e a
+falha só aparece no `npm start`.
 
 ```bash
 npm install-scripts approve electron
@@ -707,84 +658,62 @@ rm -rf node_modules/electron        # Windows: Remove-Item -Recurse -Force node_
 npm install
 ```
 
-Removing the folder is necessary: approving does not re-run the script for an
-already-installed package, because npm considers the tree satisfied and does
-nothing.
+A remoção da pasta é necessária: aprovar não reexecuta o script de um pacote já
+instalado, porque o npm considera a árvore satisfeita e não refaz nada.
 
-The other two blocked scripts, from `ssh2` and `cpu-features`, can stay blocked.
-They exist to compile `cpu-features`, which is optional.
-
----
-
-## 10. Known limitations
-
-Documented deliberately — this is a prototype, and these are the gaps between it
-and a real client:
-
-- **No passphrase support** for encrypted private keys: the `passphrase` option
-  is not wired through to `ssh2` yet.
-- **Credentials stay in memory** in the main process for the lifetime of the
-  connection (`ssh2` keeps its config). In the renderer, the password field is
-  cleared as soon as the session opens.
-- **Tunnels accept any program on this machine**, just like `ssh -L`. That
-  includes the browser: when forwarding a web UI (a Proxmox panel, say), a
-  malicious site open in the browser can try to reach it via `127.0.0.1` (DNS
-  rebinding). Close the tunnel when you are not using it.
-- **`cpu-features` is not compiled.** It is an optional native dependency of
-  `ssh2` and needs `node-gyp`. `ssh2` works without it, falling back to its pure
-  JavaScript path.
-- **No terminal tabs and no session persistence beyond profiles.** Saved
-  connections keep host, port, username and password; tunnels and the open
-  session are not restored, and only one session runs at a time.
-- **Password authentication only.** Private keys, passphrases, SSH agents and
-  `keyboard-interactive` (so, 2FA) are not wired up yet, which means a server
-  requiring 2FA cannot be reached at all.
-- **SFTP transfers do not resume.** The queue moves whole folders, but an
-  interrupted transfer starts over; direct remote editing and folder sync are
-  not implemented. Deleting a remote directory requires it to be empty, by
-  design.
-- **Dragging from Explorer** onto the remote pane is not accepted: files outside
-  the authorized folders come in through "Upload from another folder...".
-- **Local forwarding only.** Remote (`ssh -R`) and dynamic/SOCKS (`ssh -D`)
-  forwarding are not implemented.
-- **Partial test coverage.** In plain Node, `npm test` covers host identity
-  verification, preference validation, the security rules, tunnels, SFTP
-  (including a genuine disk-backed SFTP server), the authorized folders and the
-  queues, the profile store and the saved-connections UI in the renderer.
-  `npm run test:electron` covers the window restrictions and the Files tab in
-  the real app. The rest of the UI is verified by hand.
+Os outros dois scripts bloqueados, de `ssh2` e `cpu-features`, podem continuar
+bloqueados. Servem para compilar o `cpu-features`, que é opcional.
 
 ---
 
-## 11. Things I learned
+## 10. Limitações conhecidas
 
-**PTY allocation is not optional.** Without `client.shell({ term: 'xterm-256color' })`
-you get a stream, but no job control, no line editing and no colours — full-screen
-programs break entirely. The remote side needs to believe it is talking to a real
-terminal.
+Documentadas de propósito — este é um protótipo, e abaixo está a distância entre
+ele e um cliente real:
 
-**Resizing has to be propagated.** Refitting xterm.js locally is only half of it:
-`stream.setWindow(rows, cols)` has to tell the remote PTY too, or `vim` keeps
-drawing to the old dimensions.
-
-**Electron's defaults are the security model.** `contextIsolation: true` and
-`nodeIntegration: false` mean the renderer cannot reach `require`, the filesystem
-or the network. Every capability has to be handed over deliberately through
-`contextBridge`. That is restrictive on purpose, and it is why a compromised
-renderer cannot read the user's SSH keys.
-
-**Encryption is not authentication.** The host key check was the part I had always
-taken for granted as an SSH *user* — that prompt on first connection is the whole
-reason an encrypted session is also a session with the right machine.
+- **Sem suporte a passphrase** para chaves privadas criptografadas: falta repassar
+  a opção `passphrase` ao `ssh2`.
+- **Credenciais permanecem em memória** no processo principal durante a conexão
+  (o `ssh2` guarda a configuração). No Renderer, o campo de senha é limpo assim
+  que a sessão abre.
+- **Túneis aceitam qualquer programa desta máquina**, como o `ssh -L`. Isso inclui
+  o navegador: ao encaminhar uma interface web (o painel do Proxmox, por
+  exemplo), um site malicioso aberto no navegador pode tentar alcançá-la via
+  `127.0.0.1` (DNS rebinding). Feche o túnel quando não estiver usando.
+- **`cpu-features` não compilado.** É dependência nativa opcional do `ssh2` e
+  exige `node-gyp`. O `ssh2` funciona sem ela, usando o caminho em JavaScript
+  puro.
+- **Sem abas de terminal e sem persistência de sessão além dos perfis.** As
+  conexões salvas guardam nome, host, porta e usuário — nunca a senha, por
+  decisão. Túneis e a sessão aberta não são restaurados, e só uma sessão roda
+  por vez.
+- **Só autenticação por senha.** Chave privada, passphrase, agente SSH e
+  `keyboard-interactive` (ou seja, 2FA) ainda não estão ligados, o que
+  significa que um servidor que exige 2FA não é alcançável.
+- **Transferências SFTP não retomam.** A fila move pastas inteiras, mas uma
+  transferência interrompida recomeça do zero; edição remota direta e
+  sincronização de pasta não foram implementadas. Apagar pasta remota exige que
+  ela esteja vazia, de propósito.
+- **Arrastar do Explorer** para o painel remoto não é aceito: arquivos fora das
+  pastas autorizadas entram por "Enviar de outra pasta...".
+- **Só forwarding local.** Remoto (`ssh -R`) e dinâmico/SOCKS (`ssh -D`) não
+  foram implementados.
+- **Cobertura de testes parcial.** `npm test` cobre, em Node puro, a verificação
+  de identidade de host, a validação de preferências, as regras de segurança, os
+  túneis, o SFTP (incluindo um servidor SFTP de verdade apoiado em disco), as
+  pastas autorizadas e as filas, o store de perfis e a interface de conexões
+  salvas no Renderer (inclusive que nenhuma senha chega a nenhum dos dois).
+  `npm run test:electron` cobre as restrições da janela e a aba Arquivos no app
+  real. O restante da interface é verificado manualmente.
 
 ---
 
-## 12. Built with
+## 11. Construído com
 
 [Electron](https://www.electronjs.org/) ·
 [ssh2](https://github.com/mscdex/ssh2) ·
 [xterm.js](https://xtermjs.org/)
 
-## License
+## Licença
 
 MIT

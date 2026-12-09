@@ -3,11 +3,10 @@
 // Carrega o `renderer.js` real sobre um DOM mínimo montado a partir do
 // `index.html` real, e dirige a barra de conexão como o usuário faria.
 //
-// O que isto prova, e nenhum teste de processo principal provaria: que a
-// senha guardada NÃO passa pelo Renderer. Conectar com um perfil que tem
-// senha manda só o id; o host, o usuário e a senha saem do store, do outro
-// lado da ponte IPC. Pega também erro de escopo e de ligação com o HTML, que
-// só aparece em tempo de execução e não há navegador aqui.
+// O que isto prova: nenhuma senha sai daqui para ser guardada. Salvar um
+// perfil manda nome, host, porta e usuário — mesmo com o campo de senha
+// preenchido na tela. Pega também erro de escopo e de ligação com o HTML,
+// que só aparece em tempo de execução e não há navegador aqui.
 //
 // O aviso "Falha ao carregar preferências" na saída é esperado: o DOM mínimo
 // não modela o painel de preferências, e o renderer trata isso sozinho. Nada
@@ -29,9 +28,7 @@ function ok(name) {
 /* ------------------------------------------------------------------ DOM */
 
 class ClassList {
-  constructor() {
-    this.set = new Set();
-  }
+  constructor() { this.set = new Set(); }
   add(...n) { n.forEach((x) => this.set.add(x)); }
   remove(...n) { n.forEach((x) => this.set.delete(x)); }
   contains(n) { return this.set.has(n); }
@@ -153,10 +150,9 @@ const document = {
 
 const calls = [];
 const listeners = {};
-let encryption = { available: true, reason: null };
 let stored = [
-  { id: 'p1', name: 'VPS', host: 'vps.exemplo.com', port: 2222, username: 'deploy', hasPassword: true, lastUsedAt: null },
-  { id: 'p2', name: 'Lab', host: '10.0.0.5', port: 22, username: 'root', hasPassword: false, lastUsedAt: null },
+  { id: 'p1', name: 'VPS', host: 'vps.exemplo.com', port: 2222, username: 'deploy' },
+  { id: 'p2', name: 'Lab', host: '10.0.0.5', port: 22, username: 'root' },
 ];
 
 function record(name, result) {
@@ -173,7 +169,6 @@ const REAL_SETTINGS = sanitize({});
 
 const terminalAPI = {
   connect: record('connect'),
-  connectProfile: record('connectProfile'),
   sendData: record('sendData'),
   resize: record('resize'),
   disconnect: record('disconnect'),
@@ -189,13 +184,10 @@ const terminalAPI = {
     settings: REAL_SETTINGS, xterm: toXtermOptions(REAL_SETTINGS),
   }),
 
-  listProfiles: record('listProfiles', () => ({ ok: true, profiles: stored, encryption })),
+  listProfiles: record('listProfiles', () => ({ ok: true, profiles: stored })),
   saveProfile: record('saveProfile', (p) => ({
     ok: true,
-    profile: {
-      id: p.id || 'novo', name: p.name, host: p.host, port: p.port, username: p.username,
-      hasPassword: Boolean(p.savePassword), lastUsedAt: null,
-    },
+    profile: { id: p.id || 'novo', name: p.name, host: p.host, port: p.port, username: p.username },
   })),
   deleteProfile: record('deleteProfile', { ok: true, deleted: true }),
 
@@ -245,21 +237,29 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
   await tick();
   ok('renderer.js carrega sobre o DOM e o index.html sem erro de escopo');
 
+  // --- a interface não oferece guardar senha ------------------------------
+  {
+    assert.strictEqual(document.getElementById('savePassword'), null,
+      'a caixa "Salvar senha" não deve existir no HTML');
+    assert.strictEqual(terminalAPI.connectProfile, undefined,
+      'não deve haver caminho de conexão por perfil');
+    ok('não existe caixa de salvar senha nem conexão por perfil');
+  }
+
   // --- a lista chega e vira opções ----------------------------------------
   {
     assert.ok(lastCall('listProfiles'), 'pediu os perfis ao abrir');
 
     const opcoes = el('profileSelect').children.map((o) => ({ value: o.value, text: o.textContent }));
-    assert.strictEqual(opcoes.length, 3, 'a opção vazia mais os dois perfis');
-    assert.strictEqual(opcoes[0].value, '');
-    assert.match(opcoes[1].text, /^VPS/);
-    assert.ok(opcoes[1].text.includes('🔑'), 'perfil com senha é marcado');
-    assert.strictEqual(opcoes[2].text, 'Lab', 'perfil sem senha não é marcado');
-
+    // O renderer não reordena: mostra na ordem em que o processo principal
+    // mandou, que é onde a ordenação acontece.
+    assert.deepStrictEqual(opcoes, [
+      { value: '', text: '— nova conexão —' },
+      { value: 'p1', text: 'VPS' },
+      { value: 'p2', text: 'Lab' },
+    ], 'ordem do processo principal, sem marca de senha');
     assert.strictEqual(el('btnDeleteProfile').disabled, true, 'nada selecionado, nada a esquecer');
-    assert.strictEqual(el('savePassword').disabled, false, 'com cifra, dá para marcar');
-    assert.strictEqual(el('profileNote').classList.contains('hidden'), true);
-    ok('perfis viram opções, com marca em quem tem senha guardada');
+    ok('perfis viram opções, sem qualquer marca de senha guardada');
   }
 
   // --- selecionar preenche os campos --------------------------------------
@@ -270,99 +270,74 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     assert.strictEqual(el('host').value, 'vps.exemplo.com');
     assert.strictEqual(el('port').value, '2222');
     assert.strictEqual(el('username').value, 'deploy');
-    assert.strictEqual(el('password').value, '', 'o campo de senha fica vazio');
-    assert.strictEqual(el('password').placeholder, 'senha salva', 'mas sinaliza que existe uma');
-    assert.strictEqual(el('savePassword').checked, true);
+    assert.strictEqual(el('password').value, '', 'a senha é sempre digitada');
+    assert.strictEqual(el('password').placeholder, '••••••••', 'sem promessa de senha salva');
     assert.strictEqual(el('btnDeleteProfile').disabled, false);
-    ok('selecionar um perfil preenche o destino e sinaliza a senha guardada');
+    ok('selecionar um perfil preenche o destino e deixa a senha em branco');
   }
 
-  // --- conectar com senha guardada manda só o id --------------------------
-  //
-  // O ponto central do desenho: nem a senha nem o destino saem daqui.
+  // --- conectar usa sempre os campos --------------------------------------
   {
-    const antes = calls.length;
-    await el('btnConnect').fire('click');
-
-    const chamada = lastCall('connectProfile');
-    assert.ok(chamada, 'usou connectProfile');
-    assert.deepStrictEqual(chamada.args, ['p1', 120, 30], 'id do perfil e dimensões, nada mais');
-
-    const conectouDireto = calls.slice(antes).find((c) => c.name === 'connect');
-    assert.ok(!conectouDireto, 'não deveria usar o connect com campos');
-
-    // Nenhuma chamada desde o clique carrega algo que pareça senha.
-    for (const c of calls.slice(antes)) {
-      assert.ok(!JSON.stringify(c.args).includes('senha'), `${c.name} levou texto de senha`);
-    }
-    ok('conectar com perfil manda só o id: senha e destino não saem do Renderer');
-  }
-
-  // --- editar um campo desfaz o vínculo -----------------------------------
-  {
-    el('host').value = 'outro.exemplo.com';
-    await el('host').fire('input');
-    assert.strictEqual(el('password').placeholder, '••••••••', 'a dica de senha salva some');
-
-    await el('btnConnect').fire('click');
-    const chamada = lastCall('connect');
-    assert.ok(chamada, 'voltou a conectar pelos campos');
-    assert.strictEqual(chamada.args[0].host, 'outro.exemplo.com');
-    assert.strictEqual(chamada.args[0].password, '', 'sem senha digitada');
-    ok('mexer no destino desfaz o vínculo e a conexão volta a usar os campos');
-  }
-
-  // --- digitar senha também desfaz o vínculo ------------------------------
-  {
-    el('profileSelect').value = 'p1';
-    await el('profileSelect').fire('change');
-    assert.strictEqual(el('password').placeholder, 'senha salva');
-
     el('password').value = 'digitada-agora';
-    await el('password').fire('input');
-
     await el('btnConnect').fire('click');
+
     const chamada = lastCall('connect');
-    assert.strictEqual(chamada.args[0].password, 'digitada-agora');
-    ok('digitar uma senha nova tem precedência sobre a guardada');
+    assert.ok(chamada, 'conectou pelos campos');
+
+    // Campo a campo, e não deepStrictEqual: o objeto nasceu dentro do vm, e
+    // o protótipo de outro realm reprova a comparação estrita.
+    const cfg = chamada.args[0];
+    assert.strictEqual(cfg.host, 'vps.exemplo.com');
+    assert.strictEqual(cfg.port, 2222);
+    assert.strictEqual(cfg.username, 'deploy');
+    assert.strictEqual(cfg.password, 'digitada-agora');
+    assert.strictEqual(cfg.cols, 120);
+    assert.strictEqual(cfg.rows, 30);
+    assert.deepStrictEqual(Object.keys(cfg).sort(),
+      ['cols', 'host', 'password', 'port', 'rows', 'username']);
+    ok('conectar manda os campos da tela, com a senha digitada na hora');
   }
 
-  // --- salvar com o campo vazio preserva a senha guardada -----------------
+  // --- salvar nunca manda senha, mesmo com o campo preenchido -------------
   {
-    el('profileSelect').value = 'p1';
-    await el('profileSelect').fire('change');
-    assert.strictEqual(el('password').value, '');
+    assert.strictEqual(el('password').value, 'digitada-agora', 'o campo está preenchido');
 
     const acao = el('btnSaveProfile').fireOpen('click');
     await acao.ready;
     assert.strictEqual(el('nameModal').classList.contains('hidden'), false, 'pediu o nome');
-    assert.strictEqual(el('nameInput').value, 'VPS', 'veio preenchido com o nome atual');
+    assert.strictEqual(el('nameInput').value, 'VPS', 'veio com o nome atual');
     await el('nameForm').fire('submit');
     await acao.done;
 
     const chamada = lastCall('saveProfile');
+    assert.deepStrictEqual(Object.keys(chamada.args[0]).sort(),
+      ['host', 'id', 'name', 'port', 'username'].sort(),
+      'nenhum campo de senha no que foi enviado');
     assert.strictEqual(chamada.args[0].id, 'p1', 'atualiza o perfil, não cria outro');
-    assert.strictEqual(chamada.args[0].savePassword, true);
-    assert.strictEqual(chamada.args[0].password, undefined,
-      'campo vazio não manda senha: o processo principal mantém a guardada');
-    ok('salvar sem digitar senha não manda senha nenhuma pela ponte');
+    assert.ok(!JSON.stringify(chamada.args).includes('digitada-agora'),
+      'a senha da tela vazou para o salvamento');
+    ok('salvar manda só nome, host, porta e usuário, com a senha preenchida na tela');
   }
 
-  // --- salvar com senha digitada manda a senha ----------------------------
+  // --- novo perfil a partir dos campos ------------------------------------
   {
-    el('password').value = 'nova-senha';
-    await el('password').fire('input');
+    el('profileSelect').value = '';
+    await el('profileSelect').fire('change');
+    el('host').value = 'novo.exemplo.com';
+    el('port').value = '22';
+    el('username').value = 'ana';
 
     const acao = el('btnSaveProfile').fireOpen('click');
     await acao.ready;
-    el('nameInput').value = 'VPS renomeado';
+    assert.strictEqual(el('nameInput').value, 'ana@novo.exemplo.com', 'sugere usuario@host');
     await el('nameForm').fire('submit');
     await acao.done;
 
     const chamada = lastCall('saveProfile');
-    assert.strictEqual(chamada.args[0].name, 'VPS renomeado');
-    assert.strictEqual(chamada.args[0].password, 'nova-senha');
-    ok('salvar com senha digitada manda a senha para ser cifrada');
+    assert.strictEqual(chamada.args[0].id, undefined, 'sem id: é um perfil novo');
+    assert.strictEqual(chamada.args[0].name, 'ana@novo.exemplo.com');
+    assert.match(el('profileNote').textContent, /salvo/);
+    ok('perfil novo sai dos campos, com nome sugerido como usuario@host');
   }
 
   // --- cancelar o diálogo de nome não salva -------------------------------
@@ -379,7 +354,6 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
   // --- sem host ou usuário, nem chega a perguntar o nome ------------------
   {
     el('host').value = '';
-    await el('host').fire('input');
     const antes = calls.filter((c) => c.name === 'saveProfile').length;
 
     await el('btnSaveProfile').fire('click');
@@ -396,26 +370,24 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     await el('btnDeleteProfile').fire('click');
 
     assert.deepStrictEqual(lastCall('deleteProfile').args, ['p2']);
+    assert.strictEqual(el('btnDeleteProfile').disabled, true, 'nada selecionado depois');
     ok('esquecer manda o id do perfil selecionado');
   }
 
-  // --- sem cifra do sistema -----------------------------------------------
+  // --- erro do processo principal aparece na tela -------------------------
   {
-    encryption = { available: false, reason: 'nenhum chaveiro nesta sessão.' };
-    stored = [{ ...stored[0], hasPassword: false }];
+    terminalAPI.saveProfile = record('saveProfile', { ok: false, error: 'Host inválido.' });
+    el('host').value = 'x';
+    el('username').value = 'y';
 
-    el('profileSelect').value = 'p1';
-    await el('profileSelect').fire('change');
-    await el('btnDeleteProfile').fire('click');
-    await tick();
+    const acao = el('btnSaveProfile').fireOpen('click');
+    await acao.ready;
+    await el('nameForm').fire('submit');
+    await acao.done;
 
-    assert.strictEqual(el('savePassword').disabled, true, 'não dá para marcar');
-    assert.strictEqual(el('savePassword').checked, false);
-    assert.strictEqual(el('savePasswordRow').classList.contains('disabled'), true);
-    assert.match(el('profileNote').textContent, /Não é possível salvar senhas/);
-    assert.match(el('profileNote').textContent, /nenhum chaveiro nesta sessão/);
+    assert.match(el('profileNote').textContent, /Host inválido/);
     assert.strictEqual(el('profileNote').classList.contains('warn'), true);
-    ok('sem cifra do sistema, guardar senha fica indisponível e o motivo aparece');
+    ok('erro devolvido pelo processo principal é mostrado ao usuário');
   }
 
   console.log(`\n${passed} grupos de teste passaram.`);

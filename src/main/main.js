@@ -2,7 +2,7 @@
  * Main Process - Inicialização do ciclo de vida da janela Electron
  * e ponte IPC bidirecional com o serviço de SSH.
  */
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { SshService } = require('./ssh-service');
@@ -179,104 +179,10 @@ function handleTrusted(channel, handler) {
 }
 
 // Configuração dos canais de comunicação IPC
-/**
- * Adaptador do `safeStorage` para o ProfileStore.
- *
- * O `safeStorage` cifra com uma chave do sistema operacional: DPAPI no
- * Windows, Keychain no macOS, chaveiro da sessão no Linux. A chave pertence
- * ao usuário do SO, então o arquivo copiado para outra máquina não decifra.
- *
- * O caso do Linux merece a checagem explícita abaixo: sem um chaveiro
- * disponível, o Chromium cai num backend chamado `basic_text`, que embaralha
- * com uma chave fixa e conhecida. Isso é ofuscação, não cifra — guardar uma
- * senha de SSH ali seria guardá-la praticamente em claro, enquanto a
- * interface diria "senha salva com segurança". Melhor recusar e explicar.
- */
-function makeSecrets() {
-  let unavailableReason = null;
-
-  return {
-    get reason() {
-      return unavailableReason;
-    },
-
-    async available() {
-      if (process.platform === 'linux') {
-        const backend = safeStorage.getSelectedStorageBackend();
-        if (backend === 'basic_text' || backend === 'unknown') {
-          unavailableReason =
-            'esta sessão não tem um chaveiro do sistema (gnome-keyring ou kwallet), '
-            + 'e sem ele o Electron guardaria a senha praticamente em claro.';
-          return false;
-        }
-      }
-
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) {
-        unavailableReason = 'a cifra do sistema operacional não está disponível nesta máquina.';
-        return false;
-      }
-
-      unavailableReason = null;
-      return true;
-    },
-
-    async encrypt(text) {
-      return safeStorage.encryptStringAsync(text);
-    },
-
-    async decrypt(buffer) {
-      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(buffer);
-      return { value: result, shouldReEncrypt };
-    },
-  };
-}
-
-/**
- * Monta a configuração que vai para o SshService.
- *
- * Com `profileId`, host, porta, usuário e senha saem do store — nada disso é
- * lido do que o Renderer mandou. É o que impede um Renderer comprometido de
- * apontar um perfil salvo para outro servidor e colher a senha no caminho:
- * ele escolhe QUAL perfil usar, nunca para onde ele aponta.
- *
- * Do Renderer vêm apenas as dimensões do terminal.
- */
-async function resolveConnectConfig(incoming) {
-  const raw = incoming && typeof incoming === 'object' ? incoming : {};
-  const cols = Number(raw.cols) || 80;
-  const rows = Number(raw.rows) || 24;
-
-  if (typeof raw.profileId === 'string' && raw.profileId) {
-    const cred = await profileStore.credentials(raw.profileId);
-    if (cred.password === undefined) {
-      throw new Error(
-        'Este perfil não tem senha salva, ou ela não pôde ser lida nesta máquina. '
-        + 'Digite a senha e conecte.'
-      );
-    }
-    return { ...cred, cols, rows };
-  }
-
-  return {
-    host: raw.host,
-    port: raw.port,
-    username: raw.username,
-    password: raw.password,
-    cols,
-    rows,
-  };
-}
-
 function setupIpcBridge() {
   // 1. Conexão SSH solicitada pelo Renderer
-  onTrusted('ssh:connect', async (event, config) => {
-    try {
-      sshService.connect(await resolveConnectConfig(config));
-    } catch (err) {
-      // Perfil apagado entre listar e conectar, ou segredo que não decifra.
-      sendToRenderer('ssh:error', { stage: 'init', error: err.message });
-      sendToRenderer('ssh:status-change', { status: 'error', message: err.message });
-    }
+  onTrusted('ssh:connect', (event, config) => {
+    sshService.connect(config);
   });
 
   // 2. Envio de dados do xterm (Renderer) -> PTY remoto
@@ -551,42 +457,17 @@ function setupIpcBridge() {
     transferQueue.clearFinished(direction === 'upload' || direction === 'download' ? direction : null));
   handleTrusted('queue:list', async () => transferQueue.list());
 
-  // 11. Conexões salvas. A senha nunca atravessa de volta: a listagem traz
-  //     `hasPassword` e o Renderer conecta pelo `id` do perfil.
-  sftpHandler('profiles:list', async () => ({
-    profiles: await profileStore.list(),
-    encryption: {
-      available: await profileStore.encryptionAvailable(),
-      reason: profileStore.encryptionReason(),
-    },
-  }));
+  // 11. Conexões salvas: nome, host, porta e usuário. A senha nunca é
+  //     gravada, então não há segredo a proteger nem a confirmar ao apagar.
+  sftpHandler('profiles:list', async () => ({ profiles: await profileStore.list() }));
 
   sftpHandler('profiles:save', async (input) => ({
     profile: await profileStore.save(input || {}),
   }));
 
-  // Apagar passa por confirmação nativa quando há senha guardada: é o único
-  // caso em que a pessoa perde algo que não consegue redigitar de cabeça.
-  sftpHandler('profiles:delete', async ({ id } = {}) => {
-    const profile = await profileStore.get(String(id));
-    if (!profile) return { deleted: false };
-
-    if (profile.hasPassword) {
-      const { response } = await serialDialog(() => dialog.showMessageBox(mainWindow, {
-        type: 'warning',
-        buttons: ['Cancelar', 'Apagar'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        title: 'Apagar perfil',
-        message: `Apagar o perfil "${displayName(profile.name)}"?`,
-        detail: 'A senha guardada para esta conexão será apagada junto.',
-      }));
-      if (response !== 1) return { deleted: false, canceled: true };
-    }
-
-    return { deleted: await profileStore.remove(profile.id) };
-  });
+  sftpHandler('profiles:delete', async ({ id } = {}) => ({
+    deleted: await profileStore.remove(String(id)),
+  }));
 
   // Relé de eventos do SshService -> Renderer (via webContents)
   sshService.on('data', (data) => sendToRenderer('ssh:incoming-data', data));
@@ -629,10 +510,7 @@ app.whenReady().then(() => {
   );
   settingsStore = new SettingsStore(path.join(userData, 'settings.json'));
   localFiles = new LocalFiles({ storePath: path.join(userData, 'local-roots.json') });
-  profileStore = new ProfileStore({
-    storePath: path.join(userData, 'profiles.json'),
-    secrets: makeSecrets(),
-  });
+  profileStore = new ProfileStore({ storePath: path.join(userData, 'profiles.json') });
   transferQueue = new TransferQueue({
     sftp: sftpService,
     localFiles,

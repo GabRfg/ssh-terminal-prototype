@@ -1,25 +1,15 @@
 /**
- * profile-store.js - Conexões salvas, com a senha cifrada pelo sistema.
+ * profile-store.js - Conexões salvas: nome, host, porta e usuário.
  *
- * A regra que organiza o módulo: **a senha nunca sai do processo principal.**
+ * A senha NÃO é guardada, por decisão. Não há cifra aqui, nem campo para
+ * segredo, nem caminho que leve um a disco — é a única forma de garantia que
+ * não depende de configuração, de chaveiro do sistema ou de quem está
+ * logado na máquina. Um perfil é um atalho de digitação; a senha é digitada
+ * a cada conexão.
  *
- * O Renderer lista perfis, escolhe um e manda conectar pelo `id`. O que ele
- * recebe de volta tem `hasPassword: true/false` e mais nada sobre o segredo —
- * nem cifrado. Quem junta a senha à configuração de conexão é o `main.js`, na
- * hora de chamar o `SshService`. Assim um Renderer comprometido pode no máximo
- * disparar uma conexão para um servidor que o próprio usuário cadastrou; não
- * consegue ler a senha nem mandá-la para outro lugar.
- *
- * A cifra entra por injeção (`secrets`), não por `require('electron')`: o
- * `safeStorage` só existe dentro do app, e o módulo precisa ser testável em
- * Node puro como os outros stores daqui.
- *
- * O que o `safeStorage` garante, e o que não garante: no Windows ele usa a
- * DPAPI, no macOS o Keychain e no Linux o chaveiro da sessão. A chave é do
- * usuário do sistema operacional, então o arquivo copiado para outra máquina
- * não decifra. Mas qualquer programa rodando COMO ESSE MESMO USUÁRIO consegue
- * decifrar — é proteção contra quem lê o disco, não contra quem já executa
- * código na conta. Vale o mesmo que o `~/.ssh` sem passphrase.
+ * Em consequência, o objeto gravado é montado do zero a partir dos campos
+ * validados: se um dia alguém passar `password` junto, ele é descartado em
+ * vez de persistido por engano.
  */
 const crypto = require('crypto');
 const fsp = require('fs/promises');
@@ -29,7 +19,6 @@ const MAX_PROFILES = 50;
 const MAX_NAME_LENGTH = 60;
 const MAX_HOST_LENGTH = 253;
 const MAX_USERNAME_LENGTH = 64;
-const MAX_PASSWORD_LENGTH = 1024;
 const MAX_PORT = 65535;
 
 // Mesmo padrão do port-forwarder: hostname, IPv4 ou IPv6 sem colchetes.
@@ -55,9 +44,11 @@ function toPort(value) {
 }
 
 /**
- * Valida e normaliza o que veio do Renderer. O objeto de saída é montado do
- * zero: qualquer campo a mais que chegue junto é descartado, inclusive um
- * `secret` que alguém tentasse injetar já cifrado.
+ * Valida e normaliza o que veio do Renderer.
+ *
+ * A saída tem exatamente quatro campos. Qualquer outro que chegue junto —
+ * `password`, `secret`, o que for — fica de fora porque o objeto é montado
+ * do zero, não copiado.
  */
 function validate(input) {
   if (typeof input !== 'object' || input === null) {
@@ -92,58 +83,12 @@ function validate(input) {
   return { name, host, port, username };
 }
 
-function checkPassword(password) {
-  if (typeof password !== 'string') throw fail('Senha inválida.', 'INVALID_PASSWORD');
-  if (password.length === 0) throw fail('Senha vazia.', 'INVALID_PASSWORD');
-  if (password.length > MAX_PASSWORD_LENGTH) {
-    throw fail(`A senha passa de ${MAX_PASSWORD_LENGTH} caracteres.`, 'INVALID_PASSWORD');
-  }
-  return password;
-}
-
-/** Cifra ausente: tudo funciona, menos guardar senha. */
-const NO_SECRETS = {
-  async available() {
-    return false;
-  },
-  reason: 'A cifra do sistema não está disponível.',
-  async encrypt() {
-    throw fail('A cifra do sistema não está disponível.', 'NO_ENCRYPTION');
-  },
-  async decrypt() {
-    throw fail('A cifra do sistema não está disponível.', 'NO_ENCRYPTION');
-  },
-};
-
 class ProfileStore {
-  /**
-   * @param {object} options
-   * @param {string} options.storePath - JSON com os perfis
-   * @param {object} [options.secrets] - Adaptador de cifra:
-   *   `available(): Promise<boolean>`,
-   *   `encrypt(texto): Promise<Buffer>`,
-   *   `decrypt(buffer): Promise<{ value: string, shouldReEncrypt?: boolean }>`,
-   *   `reason: string` explicando a indisponibilidade, quando houver.
-   */
-  constructor({ storePath, secrets = NO_SECRETS }) {
+  /** @param {{ storePath: string }} options - JSON com os perfis */
+  constructor({ storePath }) {
     this.storePath = storePath;
-    this.secrets = secrets;
     /** @type {Array<object>|null} */
     this.cache = null;
-  }
-
-  /** A cifra do sistema está utilizável? */
-  async encryptionAvailable() {
-    try {
-      return await this.secrets.available();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /** Motivo de não ser possível guardar senha, ou null. */
-  encryptionReason() {
-    return this.secrets.reason || null;
   }
 
   async _load() {
@@ -164,15 +109,19 @@ class ProfileStore {
     return this.cache;
   }
 
-  /** Revalida uma entrada do disco; descarta o que não fizer sentido. */
+  /**
+   * Revalida uma entrada do disco e descarta o que não fizer sentido.
+   *
+   * Também é o que limpa um `profiles.json` de uma versão anterior que
+   * guardava senha: o campo não é copiado para o objeto novo, então some na
+   * primeira gravação.
+   */
   _sanitizeStored(p) {
     try {
       const clean = validate(p);
       return {
         id: typeof p.id === 'string' && p.id.length <= 64 ? p.id : crypto.randomUUID(),
         ...clean,
-        secret: typeof p.secret === 'string' && p.secret.length <= 8192 ? p.secret : null,
-        lastUsedAt: typeof p.lastUsedAt === 'string' ? p.lastUsedAt : null,
       };
     } catch (_) {
       // Perfil editado à mão com host inválido some em vez de derrubar a lista.
@@ -182,90 +131,39 @@ class ProfileStore {
 
   async _save() {
     await fsp.mkdir(path.dirname(this.storePath), { recursive: true });
-    const body = JSON.stringify({ version: 1, profiles: this.cache }, null, 2);
+    const body = JSON.stringify({ version: 2, profiles: this.cache }, null, 2);
 
-    // Gravação atômica e 0600, como os outros stores: o arquivo guarda
-    // segredo cifrado, e nem o cifrado precisa ser legível por outros.
+    // Gravação atômica e 0600, como os outros stores.
     const tmp = `${this.storePath}.tmp`;
     await fsp.writeFile(tmp, body, { mode: 0o600 });
     await fsp.rename(tmp, this.storePath);
   }
 
-  /** O que o Renderer pode ver. Nunca inclui o segredo, nem cifrado. */
-  _public(p) {
-    return {
-      id: p.id,
-      name: p.name,
-      host: p.host,
-      port: p.port,
-      username: p.username,
-      hasPassword: Boolean(p.secret),
-      lastUsedAt: p.lastUsedAt,
-    };
-  }
-
-  /** Perfis para a interface: usados por último primeiro. */
+  /** Perfis em ordem alfabética. */
   async list() {
     const all = await this._load();
-    return [...all]
-      .sort((a, b) => {
-        if (a.lastUsedAt && b.lastUsedAt) return b.lastUsedAt.localeCompare(a.lastUsedAt);
-        if (a.lastUsedAt) return -1;
-        if (b.lastUsedAt) return 1;
-        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-      })
-      .map((p) => this._public(p));
+    return [...all].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }
+
+  async get(id) {
+    const all = await this._load();
+    return all.find((p) => p.id === id) || null;
   }
 
   /**
    * Cria ou atualiza um perfil.
-   *
-   * @param {object} input - `{ id?, name, host, port, username, savePassword, password? }`
-   *   `password` só vem quando a pessoa digitou uma agora. Sem ela e com
-   *   `savePassword` ligado, o segredo que já existia é mantido.
+   * @param {object} input - `{ id?, name, host, port, username }`
    */
   async save(input) {
     const all = await this._load();
     const clean = validate(input);
-    const savePassword = Boolean(input.savePassword);
 
     const existing = typeof input.id === 'string' ? all.find((p) => p.id === input.id) : null;
     if (!existing && all.length >= MAX_PROFILES) {
       throw fail(`Limite de ${MAX_PROFILES} perfis. Apague um antes.`, 'LIMIT');
     }
 
-    let secret = existing ? existing.secret : null;
-
-    // A senha era daquele destino. Mudou host, porta ou usuário, a senha
-    // guardada deixa de valer — e mantê-la significaria enviá-la para um
-    // servidor diferente do que a recebeu.
-    const destinoMudou = existing
-      && (existing.host !== clean.host
-        || existing.port !== clean.port
-        || existing.username !== clean.username);
-    if (destinoMudou) secret = null;
-
-    if (!savePassword) {
-      // Desmarcar "salvar senha" apaga o que estava guardado, não só deixa
-      // de atualizar.
-      secret = null;
-    } else if (typeof input.password === 'string' && input.password.length > 0) {
-      checkPassword(input.password);
-      if (!(await this.encryptionAvailable())) {
-        throw fail(
-          `Não é possível guardar a senha: ${this.encryptionReason() || 'a cifra do sistema não está disponível.'}`,
-          'NO_ENCRYPTION'
-        );
-      }
-      secret = (await this.secrets.encrypt(input.password)).toString('base64');
-    }
-
-    const profile = {
-      id: existing ? existing.id : crypto.randomUUID(),
-      ...clean,
-      secret,
-      lastUsedAt: existing ? existing.lastUsedAt : null,
-    };
+    const profile = { id: existing ? existing.id : crypto.randomUUID(), ...clean };
 
     if (existing) {
       this.cache[all.indexOf(existing)] = profile;
@@ -273,7 +171,7 @@ class ProfileStore {
       this.cache.push(profile);
     }
     await this._save();
-    return this._public(profile);
+    return profile;
   }
 
   async remove(id) {
@@ -284,62 +182,11 @@ class ProfileStore {
     await this._save();
     return true;
   }
-
-  async get(id) {
-    const all = await this._load();
-    const found = all.find((p) => p.id === id);
-    return found ? this._public(found) : null;
-  }
-
-  /**
-   * Dados de conexão de um perfil, **com a senha em claro**.
-   *
-   * Só o processo principal chama isto, no momento de conectar. O resultado
-   * não pode ser devolvido por nenhum canal IPC.
-   */
-  async credentials(id) {
-    const all = await this._load();
-    const profile = all.find((p) => p.id === id);
-    if (!profile) throw fail('Perfil não encontrado.', 'NOT_FOUND');
-
-    let password;
-    if (profile.secret) {
-      try {
-        const out = await this.secrets.decrypt(Buffer.from(profile.secret, 'base64'));
-        password = out.value;
-
-        // Chave do sistema rotacionada: o safeStorage pede para regravar.
-        if (out.shouldReEncrypt && (await this.encryptionAvailable())) {
-          profile.secret = (await this.secrets.encrypt(password)).toString('base64');
-          await this._save();
-        }
-      } catch (_) {
-        // Arquivo vindo de outra máquina ou de outro usuário do sistema, ou
-        // chaveiro trocado. A senha some e a conexão pede para digitar, em
-        // vez de o app falhar sem explicação.
-        profile.secret = null;
-        await this._save();
-        password = undefined;
-      }
-    }
-
-    profile.lastUsedAt = new Date().toISOString();
-    await this._save();
-
-    return {
-      host: profile.host,
-      port: profile.port,
-      username: profile.username,
-      password,
-    };
-  }
 }
 
 module.exports = {
   ProfileStore,
   validate,
-  NO_SECRETS,
   MAX_PROFILES,
   MAX_NAME_LENGTH,
-  MAX_PASSWORD_LENGTH,
 };

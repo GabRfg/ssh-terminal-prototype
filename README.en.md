@@ -108,7 +108,7 @@ sequenceDiagram
 | `src/main/transfer-queue.js` | Upload and download queues on top of `SftpService`: whole folders, conflicts (overwrite, keep both, skip), cancellation and log |
 | `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
-| `src/main/profile-store.js` | Saved connections, with the password encrypted by `safeStorage`. Validates renderer input and never returns the secret — the renderer sees `hasPassword` only. Takes the cipher by injection, so it is testable without Electron |
+| `src/main/profile-store.js` | Saved connections: name, host, port, username. Validates renderer input and rebuilds the stored object from the validated fields, so a password sent alongside is discarded rather than written. No cipher, because nothing secret is kept |
 | `src/preload/preload.js` | The security boundary — exposes only `window.terminalAPI` via `contextBridge` |
 | `src/renderer/index.html` | Connection form, tabs, terminal container, tunnels panel, files panel, preferences panel, host key confirmation and name entry dialogs |
 | `src/renderer/renderer.js` | xterm.js setup, `FitAddon`, input capture, status handling |
@@ -479,78 +479,6 @@ the bridge directly with `/etc`, the folder above the authorized one, `.ssh` and
 
 | Decision | Why |
 | --- | --- |
-| **Always** listens on `127.0.0.1`, with no UI option to change it | On `0.0.0.0`, any machine on the local network (café Wi-Fi, office LAN) could use the user's SSH session with no credentials at all. It is also OpenSSH's default |
-| The renderer sends only local port, destination host and destination port | Validation and the bind address are decided in the main process. Even a compromised renderer cannot open a port to the network — the same reasoning as the CSP in section 4 |
-| Tunnels only after authentication | The forwarder receives the client on `ready`: no tunnel ever uses a session whose host identity has not been verified |
-| Session gone, tunnels gone | Disconnecting, a network error or the server ending the session closes every listener and connection. No port is left listening with no session behind it |
-| One failed connection does not kill the tunnel | If the destination refuses (database stopped), only that socket closes, with the cause shown. The next attempt reuses the tunnel |
-| `pipe()` in both directions | Backpressure: when one side is slow (a big `SELECT` to a slow client), the other is paused instead of buffering in memory |
-| `allowHalfOpen: true` on the local server | A client that finishes sending (half-close) still needs to receive the reply. Without it Node closes both directions on the first FIN and the reply is lost — caught by the tests |
-| Translated errors | `EADDRINUSE` becomes "port 5432 is already in use, try 5433"; protocol refusal codes become the likely cause (`AllowTcpForwarding` disabled, service down at the destination) |
-| No traffic in logs | The UI only receives connection and byte counts. The traffic may carry database rows and passwords |
-
-Tunnel events are not written to the terminal: with a live session, local text
-in the middle of remote output would corrupt full-screen programs such as `vim`.
-A counter on the tab shows how many tunnels are open.
-
-### Tests
-
-`test/port-forwarder.test.js` uses a fake SSH client whose `forwardOut` connects
-straight to an echo server. It covers validation, 8 MiB passing through with a
-matching sha256, 12 concurrent connections, data sent before the channel opens,
-the port refusing connections on the machine's network interface, an isolated
-channel failure, a busy port, and the port being released on close.
-
-`test/port-forwarder.ssh.test.js` starts an in-memory SSH server (`ssh2.Server`)
-and connects with the real `SshService` — handshake, host verification and
-authentication included. It covers traffic over real `direct-tcpip` channels,
-multiplexing, both protocol refusal codes, and tunnels closing when the
-connection drops.
-
-To check by hand against a real server:
-
-```bash
-psql -h 127.0.0.1 -p 5433 -U <user> <database>
-netstat -an | findstr 5433      # Windows: must show 127.0.0.1:5433, never 0.0.0.0:5433
-```
-
----
-
-## 7. Files (SFTP)
-
-The **Files** tab browses and transfers files on the server over the SFTP
-subsystem, on the **same SSH session** as the terminal: no second login, no
-extra port.
-
-The channel is opened on demand, on the first operation, and closed with the
-session. You can list, enter directories, download, upload, create a directory,
-rename and delete.
-
-```
-This machine                                        Server
-┌──────────────────────┐                         ┌───────────────────────────┐
-│ Files tab            │                         │                           │
-│  SFTP channel ───────┼── SSH session (port 22) ┼→ sshd → subsystem sftp    │
-│  shell channel ──────┤   the same connection   ┼→ sshd → shell PTY         │
-└──────────────────────┘                         └───────────────────────────┘
-```
-
-### Where the trust boundary sits
-
-The rule that organises the module: **remote paths come from the renderer and
-are validated; local paths never come from the renderer.**
-
-A download's destination and an upload's source come from native dialogs
-(`dialog.showSaveDialog` and `dialog.showOpenDialog`) in the main process. The
-renderer does not choose, does not suggest and never sees a local path. So a
-compromised renderer — the scenario from section 4 — cannot read or write
-arbitrary files on this machine: it can only ask, and the user decides, in a
-system window.
-
-### Decisions
-
-| Decision | Why |
-| --- | --- |
 | Local paths only inside a folder authorized via native dialog | This is what stops a compromised renderer from exfiltrating `~/.ssh/id_rsa` or overwriting a local file. Choosing the folder is always the user's call, in a window the app does not draw |
 | Conflicts ask in a native dialog | Overwrite, keep both (`name (1).ext`), skip or cancel the batch, with "do the same for the rest". Dialogs are serialized: two transfers never stack questions |
 | A summary before large batches | A folder with over 200 files, or with items that will be skipped, shows the count, size and reasons before starting |
@@ -626,47 +554,35 @@ fail.
 
 ## 8. Saved connections
 
-The **Profile** dropdown in the connection bar stores host, port, username
-and, optionally, the password. Picking a profile fills the fields; connecting
-with a stored password sends nothing but the profile's id.
+The **Profile** dropdown in the connection bar stores a name, host, port and
+username. Picking one fills the fields and puts the cursor in the password
+box.
 
-### Where the password lives
+### The password is never stored
 
-`safeStorage` encrypts it with a key held by the operating system: DPAPI on
-Windows, Keychain on macOS, the session keyring on Linux. The key belongs to
-the OS user, so `profiles.json` copied to another machine decrypts to nothing.
+Not encrypted, not obfuscated, not optionally. There is no cipher in
+`profile-store.js`, no field for a secret and no code path that puts one on
+disk. A profile is a typing shortcut; the password is typed every time.
 
-What that buys, stated honestly: it protects against someone reading the disk
-or the file. It does **not** protect against code already running as that same
-user — such a process can ask the OS to decrypt, exactly as the app does. The
-guarantee is the same one an unencrypted `~/.ssh` key gives you, no more.
-
-### The rule the module is built around
-
-**The password never leaves the main process.** `profiles:list` returns
-`hasPassword: true | false` and nothing else about the secret, not even the
-ciphertext. To connect with a stored password the renderer sends the profile
-id; `main.js` looks up host, port, username and password and hands them to
-`SshService`.
-
-That is what stops a compromised renderer from pointing a saved profile at
-another server and harvesting the password on the way: it chooses *which*
-profile to use, never where that profile points. The renderer test drives the
-connect button and asserts that nothing resembling a password crosses the
-bridge.
+That is a deliberate trade. `safeStorage` — DPAPI on Windows, Keychain on
+macOS, the session keyring on Linux — would protect a stored password against
+someone reading the disk, but not against code running as the same OS user,
+which can ask the OS to decrypt exactly as the app does. It also depends on a
+keyring being present: without one, Chromium falls back to a backend that
+scrambles with a fixed, published key, which would mean storing the password
+nearly in the clear while the UI claimed otherwise. Not storing it at all is
+the only guarantee that holds regardless of platform, configuration or who is
+logged in.
 
 ### Decisions
 
 | Decision | Why |
 | --- | --- |
-| The renderer gets `hasPassword`, never the secret | Also not the ciphertext: handing over an encrypted blob would let a compromised renderer exfiltrate it and attack it offline, at leisure |
-| Connecting by profile ignores the renderer's host and username | Otherwise "connect with profile X, but to my server" would be a valid request, and the stored password would walk straight into it |
-| No keyring, no stored passwords | Without one, Chromium falls back to a backend called `basic_text` that scrambles with a fixed, published key. Storing an SSH password there would be storing it in the clear while the UI claimed otherwise, so the checkbox is disabled and the reason is shown |
-| Changing host, port or username drops the stored password | The password belonged to that destination. Keeping it would mean sending it to a server that never received it |
-| Unchecking "save password" erases the secret | Not merely "stops updating it" — the stored value is cleared on the next save |
-| A secret that fails to decrypt disappears quietly | A file from another machine or another OS user cannot be read. The profile survives and asks for the password instead of the app failing with nothing to act on |
-| The whole profile object is rebuilt from validated fields | A `secret` sent by the renderer alongside the rest is dropped on the floor, along with any other extra field |
-| `shouldReEncrypt` is honoured | When the OS rotates its key, `safeStorage` says so and the secret is rewritten |
+| No password on disk, under any setting | The guarantee needs no keyring, no configuration and no trust in the OS user's session. Nothing stored is nothing to leak |
+| The saved object is rebuilt from validated fields | A `password` or `secret` sent alongside the rest is dropped on the floor rather than persisted by accident — covered by a test |
+| A `profiles.json` from the earlier version is cleaned | The old encrypted secret is ignored on read and gone from the file on the next write, so upgrading does not leave it behind forever |
+| Deleting a profile asks nothing | Four typed fields, recreated in seconds. The native confirmations in this app are reserved for losses that cannot be undone |
+| Connecting always uses the fields on screen | With no stored secret, routing the connection through the profile id would buy nothing: the renderer can send any host either way |
 
 The file is `profiles.json` in the app's data directory, written atomically
 with mode `0600`, like the host identities and the preferences.
@@ -734,8 +650,9 @@ and a real client:
   `ssh2` and needs `node-gyp`. `ssh2` works without it, falling back to its pure
   JavaScript path.
 - **No terminal tabs and no session persistence beyond profiles.** Saved
-  connections keep host, port, username and password; tunnels and the open
-  session are not restored, and only one session runs at a time.
+  connections keep a name, host, port and username — never the password, by
+  design. Tunnels and the open session are not restored, and only one session
+  runs at a time.
 - **Password authentication only.** Private keys, passphrases, SSH agents and
   `keyboard-interactive` (so, 2FA) are not wired up yet, which means a server
   requiring 2FA cannot be reached at all.
@@ -750,7 +667,8 @@ and a real client:
 - **Partial test coverage.** In plain Node, `npm test` covers host identity
   verification, preference validation, the security rules, tunnels, SFTP
   (including a genuine disk-backed SFTP server), the authorized folders and the
-  queues, the profile store and the saved-connections UI in the renderer.
+  queues, the profile store and the saved-connections UI in the renderer
+  (including that no password reaches either).
   `npm run test:electron` covers the window restrictions and the Files tab in
   the real app. The rest of the UI is verified by hand.
 

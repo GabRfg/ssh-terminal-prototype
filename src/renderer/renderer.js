@@ -11,8 +11,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const passwordInput = document.getElementById('password');
   const btnConnect = document.getElementById('btnConnect');
   const profileSelect = document.getElementById('profileSelect');
-  const savePasswordBox = document.getElementById('savePassword');
-  const savePasswordRow = document.getElementById('savePasswordRow');
   const btnSaveProfile = document.getElementById('btnSaveProfile');
   const btnDeleteProfile = document.getElementById('btnDeleteProfile');
   const profileNote = document.getElementById('profileNote');
@@ -173,19 +171,12 @@ document.addEventListener('DOMContentLoaded', () => {
     Conexões salvas
   =========================================================================
 
-    A senha guardada não passa por aqui em momento nenhum. A listagem traz
-    `hasPassword`, e conectar com ela é mandar o id do perfil: quem junta a
-    senha à conexão é o processo principal. Editar qualquer campo do destino
-    desfaz o vínculo com o perfil, porque a senha guardada era daquele
-    host/porta/usuário.
+    Um perfil guarda nome, host, porta e usuário — nunca a senha. Escolher um
+    preenche os campos e põe o foco na senha, que é digitada a cada conexão.
   */
 
-  /** Perfis conhecidos, por id. Nenhum deles tem senha. */
   let profiles = [];
   let selectedProfileId = '';
-  /** A próxima conexão deve usar a senha guardada do perfil selecionado? */
-  let useSavedPassword = false;
-  let canStorePasswords = false;
 
   function showProfileNote(text, kind = 'info') {
     profileNote.textContent = text;
@@ -195,13 +186,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function clearProfileNote() {
     profileNote.textContent = '';
     profileNote.className = 'profile-note hidden';
-  }
-
-  /** Marca que os campos deixaram de corresponder ao perfil selecionado. */
-  function detachSavedPassword() {
-    if (!useSavedPassword) return;
-    useSavedPassword = false;
-    passwordInput.placeholder = '••••••••';
   }
 
   function renderProfiles() {
@@ -217,7 +201,7 @@ document.addEventListener('DOMContentLoaded', () => {
       opt.value = p.id;
       // textContent: o nome foi digitado pelo usuário, mas passa por aqui
       // de qualquer forma.
-      opt.textContent = p.hasPassword ? `${p.name} 🔑` : p.name;
+      opt.textContent = p.name;
       profileSelect.appendChild(opt);
     }
 
@@ -234,25 +218,8 @@ document.addEventListener('DOMContentLoaded', () => {
       showProfileNote(res.error, 'warn');
       return;
     }
-
     profiles = res.profiles;
-    canStorePasswords = res.encryption.available;
     renderProfiles();
-
-    // Sem cifra do sistema, guardar senha fica indisponível e o motivo
-    // aparece na tela. Guardar em claro não é uma opção que o app ofereça.
-    savePasswordBox.disabled = !canStorePasswords;
-    savePasswordRow.classList.toggle('disabled', !canStorePasswords);
-    if (!canStorePasswords) {
-      savePasswordBox.checked = false;
-      showProfileNote(
-        `Não é possível salvar senhas nesta máquina: ${res.encryption.reason || 'a cifra do sistema não está disponível.'} `
-        + 'Os perfis continuam funcionando, só pedem a senha a cada conexão.',
-        'warn'
-      );
-    } else {
-      clearProfileNote();
-    }
   }
 
   /** Pede um nome usando o diálogo do app (window.prompt não existe aqui). */
@@ -265,7 +232,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     return new Promise((resolve) => {
       document.getElementById('nameTitle').textContent = 'Nome do perfil';
-      hint.textContent = 'Como esta conexão aparece na lista.';
+      hint.textContent = 'Como esta conexão aparece na lista. A senha não é salva.';
       input.value = valorInicial;
       modal.classList.remove('hidden');
       input.focus();
@@ -297,30 +264,18 @@ document.addEventListener('DOMContentLoaded', () => {
   profileSelect.addEventListener('change', () => {
     selectedProfileId = profileSelect.value;
     btnDeleteProfile.disabled = !selectedProfileId;
+    clearProfileNote();
 
     const profile = profiles.find((p) => p.id === selectedProfileId);
-    if (!profile) {
-      useSavedPassword = false;
-      passwordInput.placeholder = '••••••••';
-      savePasswordBox.checked = false;
-      return;
-    }
+    if (!profile) return;
 
     hostInput.value = profile.host;
     portInput.value = String(profile.port);
     usernameInput.value = profile.username;
+    // A senha é o único campo que sobra para digitar; o foco vai para ela.
     passwordInput.value = '';
-
-    useSavedPassword = profile.hasPassword;
-    passwordInput.placeholder = profile.hasPassword ? 'senha salva' : '••••••••';
-    savePasswordBox.checked = profile.hasPassword && canStorePasswords;
+    passwordInput.focus();
   });
-
-  // Mexer no destino ou digitar uma senha desfaz o vínculo: a partir daí a
-  // conexão usa o que está nos campos, não o segredo guardado.
-  for (const campo of [hostInput, portInput, usernameInput, passwordInput]) {
-    campo.addEventListener('input', detachSavedPassword);
-  }
 
   btnSaveProfile.addEventListener('click', async () => {
     const host = hostInput.value.trim();
@@ -342,11 +297,6 @@ document.addEventListener('DOMContentLoaded', () => {
         host,
         port: parseInt(portInput.value.trim(), 10) || 22,
         username,
-        savePassword: savePasswordBox.checked,
-        // A senha só viaja quando a pessoa digitou uma agora. Com o campo
-        // vazio e a caixa marcada, o processo principal mantém a que já
-        // estava guardada.
-        password: passwordInput.value || undefined,
       });
 
       if (!res.ok) {
@@ -357,8 +307,6 @@ document.addEventListener('DOMContentLoaded', () => {
       selectedProfileId = res.profile.id;
       await loadProfiles();
       profileSelect.value = selectedProfileId;
-      useSavedPassword = res.profile.hasPassword && !passwordInput.value;
-      if (res.profile.hasPassword) passwordInput.placeholder = 'senha salva';
       showProfileNote(`Perfil "${res.profile.name}" salvo.`);
     } finally {
       btnSaveProfile.disabled = false;
@@ -370,19 +318,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     btnDeleteProfile.disabled = true;
     try {
-      // A confirmação é nativa e só aparece quando há senha guardada; quem
-      // decide isso é o processo principal.
       const res = await window.terminalAPI.deleteProfile(selectedProfileId);
       if (!res.ok) {
         showProfileNote(res.error, 'warn');
         return;
       }
-      if (res.canceled) return;
-
       selectedProfileId = '';
-      useSavedPassword = false;
-      passwordInput.placeholder = '••••••••';
       await loadProfiles();
+      clearProfileNote();
     } finally {
       btnDeleteProfile.disabled = !selectedProfileId;
     }
@@ -406,13 +349,6 @@ document.addEventListener('DOMContentLoaded', () => {
     term.writeln(`\r\n\x1b[33m[Conectando a ${host}:${port} como '${username}']...\x1b[0m`);
 
     if (!window.terminalAPI) return;
-
-    // Com a senha guardada, o Renderer manda só o id: host, porta, usuário e
-    // senha saem do store, no processo principal. Nem o destino vai daqui.
-    if (useSavedPassword && selectedProfileId) {
-      window.terminalAPI.connectProfile(selectedProfileId, term.cols, term.rows);
-      return;
-    }
 
     window.terminalAPI.connect({
       host,

@@ -94,32 +94,6 @@ body {
   border-color: #ff79c6;
 }
 
-.save-password {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #abb2bf;
-  padding-bottom: 7px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.save-password input {
-  cursor: pointer;
-}
-
-/* Quando a cifra do sistema não está disponível, a caixa fica inerte e o
-   motivo aparece na linha de aviso abaixo da barra. */
-.save-password.disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.save-password.disabled input {
-  cursor: not-allowed;
-}
-
 .profile-note {
   font-size: 11px;
   color: #6272a4;
