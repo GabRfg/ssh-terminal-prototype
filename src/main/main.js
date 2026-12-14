@@ -12,6 +12,7 @@ const { PortForwarder } = require('./port-forwarder');
 const { SftpService } = require('./sftp-service');
 const { LocalFiles } = require('./local-files');
 const { ProfileStore } = require('./profile-store');
+const { describeQuit } = require('./quit-prompt');
 const { TransferQueue, formatBytes } = require('./transfer-queue');
 const { checkLocalName, displayName } = require('./file-names');
 const {
@@ -33,7 +34,40 @@ let portForwarder = null;
 let sftpService = null;
 let localFiles = null;
 let profileStore = null;
+/** Vira true depois que o usuário confirma, para não perguntar duas vezes. */
+let allowClose = false;
 let transferQueue = null;
+
+/** Itens da fila que ainda vão se perder se o app fechar agora. */
+function activeTransfers() {
+  if (!transferQueue) return 0;
+  return transferQueue.list().filter((i) => i.status === 'queued' || i.status === 'running').length;
+}
+
+/**
+ * Pergunta antes de fechar. O texto depende do que está em andamento; quem
+ * decide é `describeQuit`, que é pura e testada à parte.
+ */
+async function confirmClose() {
+  const prompt = describeQuit({
+    activeTransfers: activeTransfers(),
+    isConnected: Boolean(sshService && sshService.isConnected),
+    target: sshService ? sshService.target : null,
+  });
+
+  const { response } = await serialDialog(() => dialog.showMessageBox(mainWindow, {
+    type: prompt.kind === 'idle' ? 'question' : 'warning',
+    buttons: ['Cancelar', prompt.confirmLabel],
+    defaultId: prompt.kind === 'idle' ? 1 : 0,
+    cancelId: 0,
+    noLink: true,
+    title: 'Fechar',
+    message: prompt.message,
+    detail: prompt.detail,
+  }));
+
+  return response === 1;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -55,6 +89,22 @@ function createWindow() {
   });
 
   mainWindow.loadFile(INDEX_PATH);
+
+  // Fechar é cancelável; `closed` já não é. O diálogo é assíncrono e o evento
+  // é síncrono, daí o preventDefault incondicional e o destroy() depois da
+  // resposta: destroy() não dispara 'close' de novo, então não há laço.
+  mainWindow.on('close', (event) => {
+    if (allowClose) {
+      return;
+    }
+    event.preventDefault();
+    confirmClose().then((ok) => {
+      if (ok && mainWindow && !mainWindow.isDestroyed()) {
+        allowClose = true;
+        mainWindow.destroy();
+      }
+    });
+  });
 
   mainWindow.on('closed', () => {
     if (sshService) {

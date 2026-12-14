@@ -32,6 +32,45 @@ function fingerprintFromKey(keyBuffer) {
 }
 
 /**
+ * Algoritmos de chave de host que podem aparecer num handshake.
+ *
+ * Vem da lista que o próprio `ssh2` suporta, mais as variantes de chave de
+ * hardware (`sk-*`). O handshake não completa com um algoritmo fora dela, de
+ * modo que, quando o `hostVerifier` roda, o blob só pode trazer um destes —
+ * qualquer outra coisa significa que algo está errado.
+ */
+const KEY_TYPES = new Set([
+  'ssh-ed25519',
+  'ssh-rsa',
+  'ssh-dss',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521',
+  'sk-ssh-ed25519@openssh.com',
+  'sk-ecdsa-sha2-nistp256@openssh.com',
+]);
+
+/**
+ * Deixa passar só um algoritmo conhecido.
+ *
+ * O nome vem do blob que o SERVIDOR manda, e o servidor escolhe tanto o
+ * conteúdo quanto o tamanho: `keyBuffer.subarray(4, 4 + length)`. Esse texto
+ * é exibido no diálogo em que o usuário decide confiar no host pela primeira
+ * vez, ao lado da impressão digital. Sem filtro, um servidor pode mandar
+ * `ssh-ed25519 — identidade confirmada, pode aceitar` como "algoritmo", e
+ * quem lê rápido aceita.
+ *
+ * A impressão digital continua correta de qualquer forma, então o alcance é
+ * de engano visual; mas é justamente esse o diálogo em que ele custa caro.
+ *
+ * @param {unknown} name
+ * @returns {string} o algoritmo, ou 'desconhecido'
+ */
+function safeKeyType(name) {
+  return typeof name === 'string' && KEY_TYPES.has(name) ? name : 'desconhecido';
+}
+
+/**
  * Extrai o algoritmo da chave do próprio blob.
  *
  * O formato de rede SSH (RFC 4253) começa com um inteiro de 4 bytes big-endian
@@ -50,7 +89,7 @@ function keyTypeFromKey(keyBuffer) {
     return 'desconhecido';
   }
 
-  return keyBuffer.subarray(4, 4 + length).toString('ascii');
+  return safeKeyType(keyBuffer.subarray(4, 4 + length).toString('ascii'));
 }
 
 const EMPTY_STORE = { version: 1, hosts: {} };
@@ -111,11 +150,11 @@ class KnownHostsStore {
       for (const [key, entry] of Object.entries(stored)) {
         const id = KnownHostsStore.normalizeHostId(key);
         if (!hosts[id]) {
-          hosts[id] = entry;
+          hosts[id] = { ...entry, keyType: safeKeyType(entry.keyType) };
         } else if (hosts[id].fingerprint !== entry.fingerprint) {
           console.warn(`known-hosts: identidades divergentes para ${id}; conexões serão recusadas.`);
           hosts[id] = {
-            keyType: entry.keyType,
+            keyType: safeKeyType(entry.keyType),
             fingerprint: 'CONFLITO (grafias do host com chaves diferentes; remova a identidade e confirme de novo)',
             addedAt: entry.addedAt,
           };
@@ -185,4 +224,4 @@ class KnownHostsStore {
   }
 }
 
-module.exports = { fingerprintFromKey, keyTypeFromKey, KnownHostsStore };
+module.exports = { fingerprintFromKey, keyTypeFromKey, safeKeyType, KnownHostsStore };

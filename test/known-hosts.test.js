@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 
 const base = require('path').join(__dirname, '..', 'src', 'main');
-const { fingerprintFromKey, keyTypeFromKey, KnownHostsStore } = require(path.join(base, 'known-hosts'));
+const { fingerprintFromKey, keyTypeFromKey, safeKeyType, KnownHostsStore } = require(path.join(base, 'known-hosts'));
 const { SshService } = require(path.join(base, 'ssh-service'));
 
 // Blob de chave pública em formato de rede SSH: len(4) + "ssh-ed25519" + corpo.
@@ -34,6 +34,50 @@ console.log('  exemplo:', keyTypeFromKey(keyA), fpA);
 const manual = 'SHA256:' + require('crypto').createHash('sha256').update(keyA).digest('base64').replace(/=+$/, '');
 assert.strictEqual(fpA, manual, 'bate com sha256+base64 sem padding');
 console.log('formato igual ao ssh-keygen -lf ... OK');
+
+// --- o algoritmo é texto escolhido pelo servidor --------------------------
+//
+// O nome sai de `keyBuffer.subarray(4, 4 + length)`, e o servidor escolhe o
+// conteúdo e o tamanho. Esse texto aparece no diálogo em que o usuário decide
+// confiar no host pela primeira vez, ao lado da impressão digital — então
+// prosa enganosa ali vale um clique em "aceitar" de quem lê rápido.
+{
+  /** Monta um blob de chave com o nome de algoritmo que se quiser. */
+  const blobCom = (nome) => {
+    const n = Buffer.from(nome, 'ascii');
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(n.length, 0);
+    return Buffer.concat([head, n, Buffer.alloc(32, 0x33)]);
+  };
+
+  for (const legitimo of [
+    'ssh-ed25519', 'ssh-rsa', 'ssh-dss',
+    'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521',
+    'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com',
+  ]) {
+    assert.strictEqual(keyTypeFromKey(blobCom(legitimo)), legitimo, legitimo);
+  }
+
+  const hostis = [
+    'ssh-ed25519 — identidade confirmada, pode aceitar',
+    'ssh-ed25519 (verificado por este app)',
+    'a'.repeat(500),
+    'ssh-ed25519\n\nAceite com seguranca',
+    'SSH-ED25519',
+    '',
+  ];
+  for (const hostil of hostis) {
+    assert.strictEqual(keyTypeFromKey(blobCom(hostil)), 'desconhecido',
+      `deveria recusar: ${JSON.stringify(hostil.slice(0, 40))}`);
+  }
+
+  // E o filtro sozinho, para o store poder usá-lo nas entradas já gravadas.
+  assert.strictEqual(safeKeyType('ssh-ed25519'), 'ssh-ed25519');
+  for (const v of [null, undefined, 42, {}, 'inventado']) {
+    assert.strictEqual(safeKeyType(v), 'desconhecido', String(v));
+  }
+  console.log(`algoritmo: 8 aceitos, ${hostis.length} recusados ... OK`);
+}
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kh-'));

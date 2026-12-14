@@ -106,6 +106,7 @@ sequenceDiagram
 | `src/main/sftp-service.js` | File browsing and transfer over the SFTP subsystem, on the authenticated session: list, download, upload, mkdir, rename, delete. Validates remote paths from the renderer and turns protocol status codes into actionable messages; local paths arrive from the main process, never the renderer. Takes the SSH client by injection, so it is testable without a server |
 | `src/main/local-files.js`, `src/main/file-names.js` | The local side of the dual pane: only sees folders the user authorized in a native dialog, checks every path again after resolving links, and blocks sensitive locations (`.ssh`, `AppData`, `.aws`, `.gnupg`...). Also the Windows filename rules applied to names coming from the server: reserved names (`CON`, `NUL`), `:` (NTFS alternate streams), trailing dot or space, control and bidi-override characters (`U+202E`) |
 | `src/main/transfer-queue.js` | Upload and download queues on top of `SftpService`: whole folders, conflicts (overwrite, keep both, skip), cancellation and log |
+| `src/main/quit-prompt.js` | Decides which warning to show before the window closes: a transfer in progress (closing aborts it), an open SSH session (closing drops it and its tunnels), or idle. Pure function, so the choice is testable without Electron |
 | `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
 | `src/main/profile-store.js` | Saved connections: name, host, port, username. Validates renderer input and rebuilds the stored object from the validated fields, so a password sent alongside is discarded rather than written. No cipher, because nothing secret is kept |
@@ -146,6 +147,15 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 The key algorithm (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`) is read from
 the blob itself: the SSH wire format (RFC 4253) begins with a 4-byte big-endian
 integer giving the length of the algorithm name that follows.
+
+That name is **text the server chose** — both its content and its length — and it
+goes on screen next to the fingerprint, in the dialog where the user decides to
+trust the host for the first time. Unfiltered, a server can send
+`ssh-ed25519 — identity confirmed, safe to accept` as the "algorithm", and whoever
+reads quickly clicks accept. So the name is checked against the list of algorithms
+`ssh2` actually negotiates; anything else shows as `desconhecido`. The fingerprint
+stays correct either way, but this is precisely the dialog where a visual trick is
+expensive.
 
 ### The three outcomes
 
@@ -668,7 +678,7 @@ and a real client:
   verification, preference validation, the security rules, tunnels, SFTP
   (including a genuine disk-backed SFTP server), the authorized folders and the
   queues, the profile store and the saved-connections UI in the renderer
-  (including that no password reaches either).
+  (including that no password reaches either), and the close warning.
   `npm run test:electron` covers the window restrictions and the Files tab in
   the real app. The rest of the UI is verified by hand.
 

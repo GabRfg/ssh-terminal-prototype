@@ -20,6 +20,8 @@ class SshService extends EventEmitter {
     this.client = null;
     this.stream = null;
     this.isConnected = false;
+    /** `usuario@host:porta` da sessão atual, só para texto de interface. */
+    this.target = null;
     this.knownHosts = knownHosts;
     this.portForwarder = portForwarder;
     this.sftpService = sftpService;
@@ -59,6 +61,7 @@ class SshService extends EventEmitter {
 
     const client = new Client();
     this.client = client;
+    this.target = `${config.username}@${config.host}:${port}`;
     this.emit('status', { status: 'connecting', message: `Conectando a ${config.host}:${port}...` });
 
     this.client.on('ready', () => {
@@ -349,6 +352,7 @@ class SshService extends EventEmitter {
       this.isConnected = false;
       this.emit('status', { status: 'disconnected', message: 'Desconectado.' });
     }
+    this.target = null;
   }
 }
 

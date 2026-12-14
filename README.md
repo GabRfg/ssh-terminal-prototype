@@ -144,6 +144,12 @@ sequenceDiagram
     senha enviada junto é descartada em vez de gravada.
   - Sem cifra, porque nada secreto é guardado.
 
+- **`src/main/quit-prompt.js`**:
+  - Decide qual aviso mostrar antes de a janela fechar: transferência em
+    andamento (fechar aborta), sessão SSH aberta (fechar derruba a sessão e os
+    túneis) ou ocioso.
+  - Função pura, para que a escolha seja testável fora do Electron.
+
 - **`src/main/security.js`**:
   - Restrições da janela: sem navegação, sem janelas novas, sem webview, sem
     permissões do navegador. Valida o remetente de cada mensagem IPC e os links
@@ -206,6 +212,15 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 O algoritmo da chave (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`) é extraído
 do próprio blob: o formato de rede SSH (RFC 4253) começa com um inteiro de 4 bytes
 big-endian indicando o tamanho da string com o nome do algoritmo.
+
+Esse nome é **texto escolhido pelo servidor** — conteúdo e tamanho — e vai para a
+tela ao lado da impressão digital, no diálogo em que o usuário decide confiar no
+host pela primeira vez. Sem filtro, um servidor pode mandar
+`ssh-ed25519 — identidade confirmada, pode aceitar` como "algoritmo", e quem lê
+rápido clica em aceitar. Então o nome passa por uma lista dos algoritmos que o
+`ssh2` de fato negocia; fora dela, a tela mostra `desconhecido`. A impressão
+digital continua correta de qualquer forma, mas é justamente esse o diálogo em
+que um engano visual custa caro.
 
 ### Os três desfechos
 
@@ -702,7 +717,8 @@ ele e um cliente real:
   de identidade de host, a validação de preferências, as regras de segurança, os
   túneis, o SFTP (incluindo um servidor SFTP de verdade apoiado em disco), as
   pastas autorizadas e as filas, o store de perfis e a interface de conexões
-  salvas no Renderer (inclusive que nenhuma senha chega a nenhum dos dois).
+  salvas no Renderer (inclusive que nenhuma senha chega a nenhum dos dois) e o
+  aviso de fechamento.
   `npm run test:electron` cobre as restrições da janela e a aba Arquivos no app
   real. O restante da interface é verificado manualmente.
 
