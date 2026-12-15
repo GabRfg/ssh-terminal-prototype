@@ -1,0 +1,216 @@
+# Recursos
+
+*[Arquitetura](arquitetura.md) · [Segurança](seguranca.md) · [Recursos](recursos.md) · [Armadilhas](armadilhas.md) · [Testes](testes.md) · [← README](../README.md)*
+
+O que o app faz além de abrir um shell, e por que cada decisão foi tomada desse jeito.
+
+As armadilhas de biblioteca que moldaram este código estão em [Armadilhas](armadilhas.md); a cobertura de testes, em [Testes](testes.md).
+
+---
+
+## Preferências do terminal
+
+A aba **Options** permite customizar a aparência e o comportamento do terminal:
+paleta de cores (seis prontas, mais as 21 cores editáveis uma a uma), família,
+tamanho, peso, altura de linha e espaçamento da fonte, estilo e piscar do cursor,
+e comportamentos como histórico, largura do tab e contraste mínimo.
+
+As mudanças são aplicadas ao vivo, no terminal principal e numa
+pré-visualização, e persistem em `settings.json` no diretório de dados do app.
+
+### Validação na fronteira
+
+As preferências saem da interface, vão para o disco e voltam alimentando
+diretamente as opções do `xterm.js`. São, portanto, entrada não confiável por
+dois caminhos: o arquivo pode ser editado à mão ou corromper, e um valor
+inválido chegando ao `xterm.js` quebra a renderização.
+
+Por isso toda a validação vive no processo principal, em `sanitize()`, e não no
+Renderer. Números são checados por faixa, enumerações contra listas conhecidas,
+cores contra hexadecimal, e a família da fonte contra um conjunto restrito de
+caracteres — ela termina dentro de CSS, então `monospace; } body { display:none
+} .x {` não pode passar. O que não é reconhecido volta ao padrão em vez de
+propagar.
+
+O `save` devolve a versão já normalizada, e a interface adota o que voltou em
+vez do que enviou. Digitar 999999999 no histórico faz o campo mostrar 1000.
+
+---
+
+## Túneis (port forwarding local)
+
+A aba **Túneis** faz o mesmo que `ssh -L`: uma porta nesta máquina passa a levar
+até um destino que o **servidor** alcança, pela sessão SSH já aberta.
+
+O caso típico é um banco de dados que, corretamente, não está exposto à
+internet. O PostgreSQL de um VPS escuta só em `127.0.0.1` lá dentro e o firewall
+libera apenas a porta 22. Com o túnel `5433 → 127.0.0.1:5432`, o DBeaver ou o
+`psql` desta máquina conectam em `127.0.0.1:5433` como se o banco fosse local:
+
+```
+Esta máquina                                        Servidor
+┌──────────────────────┐                         ┌───────────────────────────┐
+│ psql / DBeaver       │                         │                           │
+│   → 127.0.0.1:5433 ──┼── sessão SSH (porta 22) ┼→ sshd → 127.0.0.1:5432    │
+│     (túnel escuta)   │   tudo criptografado    │          (PostgreSQL)     │
+└──────────────────────┘                         └───────────────────────────┘
+```
+
+O destino é resolvido **do ponto de vista do servidor**: `127.0.0.1` ali é o
+próprio servidor, e também pode ser outra máquina da rede privada dele (o
+servidor SSH funciona como bastion).
+
+### Como funciona
+
+Cada túnel é um servidor TCP local (`net.createServer`). Para cada conexão
+aceita, o `PortForwarder` abre um canal `direct-tcpip` (RFC 4254, seção 7.2) na
+sessão existente com `client.forwardOut()` e liga os dois lados com `pipe()`.
+Oito conexões do pool do DBeaver são oito canais multiplexados na mesma conexão
+SSH, sem nenhum login novo.
+
+### Decisões — túneis
+
+| Decisão | Por quê |
+| --- | --- |
+| Escuta **sempre** em `127.0.0.1`, sem opção na interface | Em `0.0.0.0`, qualquer máquina da rede local (Wi-Fi de café, rede do trabalho) usaria a sessão SSH do usuário sem credencial nenhuma. É também o padrão do OpenSSH |
+| O Renderer envia só porta local, host e porta de destino | Validação e endereço de escuta são decididos no processo principal. Mesmo um Renderer comprometido não abre uma porta para a rede — o mesmo raciocínio do CSP (ver [Segurança](seguranca.md)) |
+| Túneis só depois da autenticação | O forwarder recebe o cliente no evento `ready`: nenhum túnel usa uma sessão cuja identidade de host não foi verificada |
+| A sessão caiu, os túneis caem | Desconectar, erro de rede ou servidor encerrando a sessão fecham todos os listeners e conexões. Nenhuma porta fica escutando sem sessão por trás |
+| Falha em uma conexão não derruba o túnel | Se o destino recusa (banco parado), só aquele socket fecha, com a causa na tela. A próxima tentativa usa o mesmo túnel |
+| `pipe()` nos dois sentidos | Backpressure: com um lado lento (um `SELECT` grande para um cliente lento), o outro é pausado em vez de acumular dados na memória |
+| `allowHalfOpen: true` no servidor local | Um cliente que termina de enviar (half-close) ainda precisa receber a resposta. Sem isso o Node fecha os dois sentidos no primeiro FIN e a resposta se perde — encontrado pelos testes |
+| Mensagens traduzidas | `EADDRINUSE` vira "a porta 5432 já está em uso, tente 5433"; os códigos de recusa do protocolo viram a causa provável (`AllowTcpForwarding` desligado, serviço parado no destino) |
+| Nenhum conteúdo em log | A interface recebe só contagem de conexões e bytes. O tráfego pode conter dados do banco e senhas |
+
+Os eventos de túnel não são escritos no terminal: com uma sessão ativa, texto
+local no meio da saída remota corromperia a tela de programas como `vim`. Um
+contador na aba mostra quantos túneis estão abertos.
+
+---
+
+## Arquivos (SFTP)
+
+A aba **Arquivos** navega e transfere arquivos no servidor pelo subsistema
+SFTP, na **mesma sessão SSH** do terminal: nenhum login novo, nenhuma porta a
+mais. O layout segue clientes como o Bitvise: dois painéis lado a lado, mais
+sub-abas para as filas e o log.
+
+```
+┌ Navegar │ Fila de envio │ Fila de download │ Log ┐
+├──────────────────────────┬──────────────────────────┤
+│ Arquivos locais  Filtro: │ Arquivos remotos Filtro: │
+│ ← → ↑ ■ ⟳ ⌂ + ⇡ [caminho]│ ← → ↑ ■ ⟳ ⌂ + ⇣ [caminho]│
+│ Nome  Tam.  Tipo  Modif. │ Nome  Tam.  Tipo  Perm.  │
+│ ...                      │ ...                      │
+│ 4 itens · 1 selecionado  │ 7 itens                  │
+└──────────────────────────┴──────────────────────────┘
+```
+
+- **Navegar:** voltar e avançar, subir, parar, recarregar, início, nova pasta e
+  um caminho editável em cada painel. Colunas ordenáveis (pastas sempre
+  primeiro), filtro com curinga (`*.log`, `rel?torio`), tipo pela extensão,
+  atributos locais (R/H) e permissões remotas (`drwxr-xr-x`). Divisória
+  arrastável entre os painéis.
+- **Transferir:** duplo clique ou Enter num arquivo, o botão ⇡/⇣ da barra,
+  Ctrl+Enter, ou arrastar itens de um painel para o outro — inclusive para
+  dentro de uma pasta específica. Pastas vão inteiras.
+- **Seleção e teclado:** Ctrl/Shift+clique, Ctrl+A, setas, Enter, Backspace ou
+  Alt+↑ (subir), Alt+←/→ (histórico), F2 (renomear), F5 (recarregar), F7 (nova
+  pasta), Del (apagar), Tab (outro painel). Menu de contexto no clique direito.
+- **Filas:** nome, destino, tamanho, progresso, velocidade com tempo restante e
+  estado; cancelar um item ou tudo que está pendente, limpar os concluídos. A
+  contagem aparece na sub-aba e na aba Arquivos.
+- **Log:** cada transferência, conflito, item pulado e erro, com horário. Erros
+  ainda não vistos aparecem como contagem na sub-aba.
+
+### Onde fica a fronteira de confiança
+
+Um painel local significa que o Renderer passa a falar de caminhos locais — o
+que a primeira versão evitava por completo. A regra agora é: **o Renderer pode
+nomear caminhos locais, mas o processo principal só aceita os que estão dentro
+de uma pasta que o usuário autorizou num diálogo nativo.**
+
+- **Pastas autorizadas.** "Abrir pasta..." abre o seletor do sistema; a pasta
+  escolhida vira uma raiz, guardada em `local-roots.json`. Não há como
+  autorizar uma pasta pela ponte: o Renderer só consegue pedir o diálogo ou
+  **remover** uma autorização. A raiz do disco e locais sensíveis não podem ser
+  autorizados.
+- **Contenção conferida duas vezes:** pelo caminho escrito e de novo depois do
+  `realpath`. Um link ou junction dentro da pasta autorizada que aponte para
+  fora dela é recusado — e envio de pasta não segue link nenhum.
+- **Locais protegidos** seguem bloqueados mesmo dentro de uma pasta autorizada:
+  `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `AppData`, `.git-credentials`,
+  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, pastas de sistema.
+- **Nomes vindos do servidor** são tratados como hostis (a classe do
+  CVE-2019-6111, em que o servidor escolhe o nome do arquivo gravado no
+  cliente): separadores, `..`, nomes reservados do Windows, `:`, ponto ou
+  espaço no fim, caracteres de controle e de inversão de direção. A interface
+  mostra essas entradas com aviso e o caractere invisível à vista
+  (`fatura⟨U+202E⟩fdp.exe`); a fila as recusa mesmo quando pedidas direto pela
+  ponte; e o destino final é conferido mais uma vez antes de qualquer gravação.
+- **Apagar** sempre pede confirmação nativa listando os caminhos. Localmente
+  vai para a Lixeira (`shell.trashItem`); a pasta autorizada em si não pode ser
+  apagada nem renomeada.
+- "Baixar como..." e "Enviar de outra pasta..." continuam disponíveis por
+  diálogos nativos, para arquivos fora das pastas autorizadas.
+
+`test/sftp-ui.electron.js` faz exatamente o que um Renderer comprometido faria
+— chama a ponte direto com `/etc`, a pasta acima da autorizada, `.ssh` e `CON`
+— e confere que nada passa.
+
+### Decisões — SFTP
+
+| Decisão | Por quê |
+| --- | --- |
+| Caminho local só dentro de pasta autorizada por diálogo nativo | É o que impede um Renderer comprometido de exfiltrar `~/.ssh/id_rsa` ou sobrescrever um arquivo local. A escolha da pasta é sempre do usuário, numa janela que o app não desenha |
+| Conflito pergunta em diálogo nativo | Substituir, manter os dois (`nome (1).ext`), pular ou cancelar o lote, com "fazer o mesmo no resto". Os diálogos são serializados: duas transferências nunca empilham perguntas |
+| Resumo antes de lotes grandes | Pasta com mais de 200 arquivos, ou com itens que serão pulados, mostra contagem, tamanho e motivos antes de começar |
+| A fila roda 2 transferências por vez | Abaixo do limite de 4 do serviço, deixando canal livre para listar e navegar enquanto a fila corre |
+| Nome de item é **nome**, não caminho | `mkdir` e `rename` recusam `/`, `.` e `..`. Sem isso, "renomear para `../../etc/passwd`" sairia da pasta à vista. Só a navegação muda de pasta, e sempre pelo caminho que o servidor devolveu |
+| Download grava em `.part` e só renomeia no fim | Com o tamanho conferido **no disco**, não no contador de bytes lidos. Um download interrompido não deixa arquivo truncado com o nome final, nem destrói um arquivo anterior no mesmo lugar |
+| Envio é exclusivo por padrão (`wx`) | Sem corrida entre checar e gravar. Se o arquivo existe, o processo principal pergunta em diálogo nativo e só então reenvia com `w` |
+| Envio que falha não deixa sobra | O arquivo remoto é removido — exceto quando a falha foi "já existe", caso em que o arquivo é de outra pessoa e não se toca nele |
+| Apagar pasta exige pasta vazia | Exclusão recursiva por engano é irreversível. Além disso, toda exclusão passa por confirmação nativa que mostra o caminho inteiro — o app não depende de a interface ter perguntado |
+| Confirmação no processo principal, não na interface | A mesma razão do diálogo de links (ver [Segurança](seguranca.md)): o processo principal mostra o que realmente vai acontecer, e não o que o Renderer afirma |
+| Link simbólico mostra o tipo do **destino** | Um link para pasta precisa ser navegável. O `stat` é resolvido para até 500 entradas por listagem; link quebrado aparece como "outro" em vez de quebrar a tela |
+| Listagem limitada a 5000 entradas | Uma pasta com milhões de arquivos travaria a interface. O corte é informado na tela |
+| Máximo de 4 transferências simultâneas | Mantém o canal utilizável e o progresso legível |
+| Progresso limitado a 4 atualizações por segundo | Uma transferência grande gera milhares de eventos por segundo; o mesmo raciocínio do contador dos túneis |
+| Mensagens traduzidas | Os códigos de status do protocolo viram causa provável: `NO_SUCH_FILE` vira "o caminho não existe", e um servidor sem o subsistema aponta para `Subsystem sftp` no `sshd_config` |
+
+---
+
+## Conexões salvas
+
+O seletor **Perfil** na barra de conexão guarda nome, host, porta e usuário.
+Escolher um preenche os campos e põe o cursor no campo de senha.
+
+### A senha nunca é guardada
+
+Não cifrada, não ofuscada, não opcionalmente. Não há cifra no
+`profile-store.js`, nem campo para segredo, nem caminho que leve um a disco. Um
+perfil é um atalho de digitação; a senha é digitada a cada conexão.
+
+É uma troca deliberada. O `safeStorage` — DPAPI no Windows, Keychain no macOS,
+chaveiro da sessão no Linux — protegeria a senha guardada contra quem lê o
+disco, mas não contra código rodando como o mesmo usuário do sistema, que pede
+a decifra ao SO exatamente como o app faz. E depende de haver um chaveiro: sem
+ele, o Chromium cai num backend que embaralha com uma chave fixa e publicada, o
+que significaria guardar a senha quase em claro enquanto a interface dissesse o
+contrário. Não guardar é a única garantia que vale independentemente de
+plataforma, de configuração e de quem está logado na máquina.
+
+### Decisões — conexões salvas
+
+| Decisão | Por quê |
+| --- | --- |
+| Nenhuma senha em disco, sob qualquer configuração | A garantia não depende de chaveiro, de ajuste nenhum nem de confiança na sessão do usuário do SO. O que não é guardado não vaza |
+| O objeto gravado é montado dos campos validados | Um `password` ou `secret` enviado junto é descartado em vez de persistido por engano — há teste para isso |
+| Um `profiles.json` da versão anterior é limpo | O segredo cifrado antigo é ignorado na leitura e some do arquivo na próxima gravação, para que atualizar o app não o deixe lá para sempre |
+| Apagar um perfil não pergunta nada | São quatro campos digitados, recriados em segundos. As confirmações nativas deste app são para perda irreversível |
+| Conectar usa sempre os campos da tela | Sem segredo guardado, passar a conexão pelo id do perfil não compraria nada: o Renderer pode mandar qualquer host de um jeito ou de outro |
+
+O arquivo é o `profiles.json` na pasta de dados do app, gravado de forma
+atômica com modo `0600`, como as identidades de host e as preferências.
+
+---
