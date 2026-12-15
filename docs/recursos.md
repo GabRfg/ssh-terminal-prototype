@@ -8,6 +8,55 @@ As armadilhas de biblioteca que moldaram este código estão em [Armadilhas](arm
 
 ---
 
+## Copiar e colar
+
+O `xterm.js` não implementa área de transferência: ele entrega a seleção e
+aceita texto, e o resto é trabalho da aplicação. Aqui:
+
+- **Copiar:** Ctrl+Shift+C, Ctrl+Insert, ou "Copiar" no menu do clique direito.
+- **Colar:** Ctrl+Shift+V, Shift+Insert, ou o menu.
+- **Ctrl+C e Ctrl+V seguem para o servidor.** Num terminal, Ctrl+C interrompe o
+  comando em execução — trocar isso por "copiar" quebraria o uso mais básico de
+  um cliente SSH. Por isso o menu da aplicação também não registra esses
+  atalhos, nem os de copiar e colar (veja a decisão abaixo).
+
+### Aviso antes de colar várias linhas
+
+A pessoa copia um comando de um site, o texto carrega um `\n` no fim, e o
+comando executa antes de ser lido. Não é falha do Electron nem do `ssh2` — é o
+terminal fazendo exatamente o que foi mandado, e é a brecha que mais acerta
+gente de verdade. iTerm2 e Windows Terminal avisam há anos.
+
+Antes de uma colagem chegar ao PTY, o `paste-guard.js` classifica o texto:
+
+| Situação | Comportamento |
+| --- | --- |
+| Uma linha, sem caractere de controle | Vai direto |
+| Termina com quebra de linha | Pergunta: o comando executaria imediatamente |
+| Mais de um comando | Pergunta, dizendo quantos são |
+| Contém controles ou sequências de escape | Pergunta, sinalizando o motivo |
+| Contém inversão de direção (`U+202E`) | Pergunta — o texto aparece diferente do que será enviado |
+| Acima de 1 MiB | **Recusa**, e aponta a aba Arquivos |
+
+O diálogo mostra as primeiras 12 linhas do que será enviado, com a contagem
+total, e traz um "Não avisar novamente" que grava a preferência.
+
+### Decisões — copiar e colar
+
+| Decisão | Por quê |
+| --- | --- |
+| O conteúdo da área de transferência nunca passa pelo Renderer | O Renderer só pede a colagem; quem lê, confere, pergunta e escreve no PTY é o processo principal. A área de transferência pode ter vindo de um gerenciador de senhas, e não há motivo para ela atravessar a janela |
+| A confirmação é nativa | A mesma razão do diálogo de links (ver [Segurança](seguranca.md)): ela mostra o que realmente vai ser enviado, e não o que o Renderer afirma |
+| O texto exibido passa pelo `displayName` | Um caractere de controle aparece como `⟨U+202E⟩` em vez de agir sobre o que está em volta. Um aviso que pode ser enganado visualmente é pior que nenhum aviso, porque a pessoa confia nele |
+| O atalho vive no terminal, não como acelerador de menu | Um acelerador vale para a janela inteira: Ctrl+Shift+V com o foco no campo de senha colaria no PTY. O `attachCustomKeyEventHandler` só roda com o terminal focado. O menu tem os itens, com o atalho no rótulo, para que sejam descobríveis |
+| "Não avisar novamente" existe | Sem válvula de escape, quem cola bloco grande o dia inteiro desativa o app mentalmente e passa a clicar sem ler — o oposto do objetivo. É preferência, gravada como as outras |
+| Marcar a caixa e cancelar é combinação válida | A preferência é gravada depois da resposta, não junto dela: "não quero isto agora, nem no futuro" é uma intenção legítima |
+| Ctrl+Shift+C sem seleção deixa a tecla passar | Consumir a tecla em silêncio faria parecer que o app travou |
+| Colagem grande demais é recusa, não pergunta | Não há resposta que torne mandar 1 MiB para um PTY boa ideia, e perguntar sugeriria que há |
+| `isConnected` é conferido antes | Colar sem sessão não faz nada em vez de parecer que fez |
+
+---
+
 ## Preferências do terminal
 
 A aba **Options** permite customizar a aparência e o comportamento do terminal:

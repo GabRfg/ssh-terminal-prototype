@@ -191,17 +191,36 @@ const terminalAPI = {
   })),
   deleteProfile: record('deleteProfile', { ok: true, deleted: true }),
 
+  copySelection: record('copySelection', { copied: true }),
+  pasteIntoTerminal: record('pasteIntoTerminal', { sent: true, reason: 'safe' }),
+  showTerminalMenu: record('showTerminalMenu'),
+
   onIncomingData: (cb) => (listeners.data = cb),
   onStatusChange: (cb) => (listeners.status = cb),
   onError: (cb) => (listeners.error = cb),
   onHostKeyPrompt: (cb) => (listeners.hostKeyPrompt = cb),
   onHostKeyChanged: (cb) => (listeners.hostKeyChanged = cb),
+  onMenuZoom: () => {}, onMenuConnect: () => {}, onMenuDisconnect: () => {},
+  onMenuOptions: () => {},
+  onMenuCopy: (cb) => (listeners.menuCopy = cb),
+  onMenuPaste: (cb) => (listeners.menuPaste = cb),
+  onMenuSelectAll: () => {}, onMenuClear: () => {},
 };
+
+let keyHandler = null;
+let selecao = '';
 
 class Terminal {
   constructor() { this.options = {}; this.cols = 120; this.rows = 30; }
-  open() {} write() {} writeln() {} focus() {} clear() {}
+  open() {} write() {} writeln() {} focus() {} clear() {} selectAll() {}
   onData() {} onResize() {} loadAddon() {} dispose() {}
+  getSelection() { return selecao; }
+  attachCustomKeyEventHandler(fn) { keyHandler = fn; }
+}
+
+/** Simula uma tecla como o xterm entrega ao handler: devolve o que ele retornou. */
+function tecla({ key, ctrl = false, shift = false, type = 'keydown' }) {
+  return keyHandler({ type, key, ctrlKey: ctrl, shiftKey: shift, metaKey: false });
 }
 
 const sandbox = {
@@ -388,6 +407,79 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     assert.match(el('profileNote').textContent, /Host inválido/);
     assert.strictEqual(el('profileNote').classList.contains('warn'), true);
     ok('erro devolvido pelo processo principal é mostrado ao usuário');
+  }
+
+  // --- copiar e colar no terminal ----------------------------------------
+  //
+  // A decisão que estes casos protegem: Ctrl+C e Ctrl+V continuam indo para o
+  // servidor. Num terminal, Ctrl+C interrompe o comando em execução, e trocar
+  // isso por "copiar" quebraria o uso mais básico de um cliente SSH.
+  {
+    calls.length = 0;
+    selecao = 'drwxr-xr-x  2 alfred alfred';
+
+    assert.strictEqual(tecla({ key: 'c', ctrl: true, shift: true }), false,
+      'Ctrl+Shift+C com seleção é consumido pelo app');
+    assert.deepStrictEqual(lastCall('copySelection').args, [selecao]);
+
+    selecao = '';
+    assert.strictEqual(tecla({ key: 'c', ctrl: true, shift: true }), true,
+      'sem seleção a tecla passa adiante em vez de sumir em silêncio');
+    ok('Ctrl+Shift+C copia a seleção do terminal');
+  }
+
+  {
+    calls.length = 0;
+    assert.strictEqual(tecla({ key: 'c', ctrl: true, shift: false }), true,
+      'Ctrl+C não é interceptado');
+    assert.strictEqual(tecla({ key: 'v', ctrl: true, shift: false }), true,
+      'Ctrl+V não é interceptado');
+    assert.strictEqual(calls.length, 0, 'nenhuma chamada de área de transferência');
+    ok('Ctrl+C e Ctrl+V seguem para o servidor, como num terminal de verdade');
+  }
+
+  {
+    calls.length = 0;
+    assert.strictEqual(tecla({ key: 'v', ctrl: true, shift: true }), false);
+    assert.strictEqual(lastCall('pasteIntoTerminal').name, 'pasteIntoTerminal');
+    // O Renderer não manda texto nenhum: quem lê a área de transferência é o
+    // processo principal, que também mostra a confirmação.
+    assert.deepStrictEqual(lastCall('pasteIntoTerminal').args, ['x', 'y', 'z'].slice(0, 0));
+    ok('Ctrl+Shift+V pede a colagem sem tocar no conteúdo da área de transferência');
+  }
+
+  {
+    calls.length = 0;
+    assert.strictEqual(tecla({ key: 'Insert', ctrl: true }), true, 'sem seleção, passa');
+    selecao = 'algo';
+    assert.strictEqual(tecla({ key: 'Insert', ctrl: true }), false);
+    assert.strictEqual(lastCall('copySelection').args[0], 'algo');
+    assert.strictEqual(tecla({ key: 'Insert', shift: true }), false);
+    assert.strictEqual(lastCall('pasteIntoTerminal').name, 'pasteIntoTerminal');
+    ok('Ctrl+Insert e Shift+Insert funcionam como a convenção antiga');
+  }
+
+  {
+    calls.length = 0;
+    selecao = 'saída selecionada';
+    listeners.menuCopy();
+    assert.deepStrictEqual(lastCall('copySelection').args, ['saída selecionada']);
+    listeners.menuPaste();
+    assert.strictEqual(lastCall('pasteIntoTerminal').name, 'pasteIntoTerminal');
+    ok('os itens do menu Editar chamam o mesmo caminho dos atalhos');
+  }
+
+  {
+    // Desligar o aviso pelo diálogo nativo precisa refletir no checkbox.
+    terminalAPI.pasteIntoTerminal = record('pasteIntoTerminal', {
+      sent: true, reason: 'confirmed', warnDisabled: true,
+    });
+    el('warnOnPaste').checked = true;
+    tecla({ key: 'v', ctrl: true, shift: true });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(el('warnOnPaste').checked, false,
+      '"não avisar novamente" aparece nas preferências sem reabrir a aba');
+    ok('a preferência desligada no diálogo chega à interface');
   }
 
   console.log(`\n${passed} grupos de teste passaram.`);

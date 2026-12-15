@@ -22,6 +22,13 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   resize: (cols, rows) => ipcRenderer.send('ssh:resize', { cols, rows }),
   disconnect: () => ipcRenderer.send('ssh:disconnect'),
 
+  // Área de transferência do terminal. O texto de uma colagem nunca passa
+  // por aqui: `pasteIntoTerminal` só pede, e o processo principal lê a área
+  // de transferência, confirma e escreve direto no PTY.
+  copySelection: (text) => ipcRenderer.invoke('terminal:copy', text),
+  pasteIntoTerminal: () => ipcRenderer.invoke('terminal:paste'),
+  showTerminalMenu: (selection) => ipcRenderer.send('terminal:context-menu', { selection }),
+
   // Resposta do usuário ao prompt de chave de host desconhecida
   respondHostKey: (accepted) => ipcRenderer.send('ssh:host-key-response', accepted),
 
@@ -104,6 +111,10 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   onMenuDisconnect: (callback) => subscribe('menu:disconnect', callback),
   onMenuOptions: (callback) => subscribe('menu:options', callback),
   onMenuZoom: (callback) => subscribe('menu:zoom', callback),
+  onMenuCopy: (callback) => subscribe('menu:copy', callback),
+  onMenuPaste: (callback) => subscribe('menu:paste', callback),
+  onMenuSelectAll: (callback) => subscribe('menu:select-all', callback),
+  onMenuClear: (callback) => subscribe('menu:clear', callback),
   onTunnelOpened: (callback) => subscribe('tunnel:opened', callback),
   onTunnelUpdate: (callback) => subscribe('tunnel:update', callback),
   onTunnelError: (callback) => subscribe('tunnel:error', callback),

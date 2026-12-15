@@ -41,6 +41,9 @@ especificação, e a implementação é própria, sobre bibliotecas abertas.
   envio e download com pastas inteiras, conflitos, cancelamento e log.
 - **Conexões salvas** com nome, host, porta e usuário — [a senha nunca é
   guardada](docs/recursos.md#a-senha-nunca-é-guardada), sob nenhuma configuração.
+- **Copiar e colar** com Ctrl+Shift+C/V e menu de contexto, com
+  [aviso antes de colar várias linhas](docs/recursos.md#copiar-e-colar) — Ctrl+C
+  e Ctrl+V continuam indo para o servidor.
 - **Preferências** de paleta, fonte e comportamento do terminal, aplicadas ao
   vivo e validadas no processo principal.
 
@@ -90,7 +93,7 @@ comparável com a saída de `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` n
 servidor. Teste contra um container local ou uma VM sua.
 
 ```bash
-npm test               # 129 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
+npm test               # 151 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
 npm run test:electron  # app real: restrições da janela e a aba Arquivos de ponta a ponta
 ```
 
@@ -158,9 +161,6 @@ cliente real:
   que a sessão abre.
 - **Sem abas de terminal e sem persistência de sessão** além dos perfis: só uma
   sessão roda por vez, e túneis não são restaurados.
-- **Sem copiar e colar no terminal.** O `xterm.js` não implementa a área de
-  transferência, e Ctrl+C/Ctrl+V pertencem ao processo remoto — falta o caminho
-  alternativo.
 - **Transferências SFTP não retomam.** Uma transferência interrompida recomeça
   do zero; edição remota e sincronização de pasta não existem. Apagar pasta
   remota exige que ela esteja vazia, de propósito.

@@ -105,6 +105,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // --- Área de transferência -------------------------------------------
+  //
+  // O xterm.js não implementa copiar e colar: ele entrega a seleção e recebe
+  // texto, e o resto é trabalho da aplicação.
+  //
+  // Ctrl+C e Ctrl+V continuam indo para o servidor, como num terminal de
+  // verdade — Ctrl+C interrompe o comando em execução, e é para isso que ela
+  // serve. Os atalhos aqui são Ctrl+Shift+C/V, mais Ctrl+Insert e
+  // Shift+Insert, que é a convenção antiga e ainda usada.
+
+  function copySelection() {
+    const selection = term.getSelection();
+    if (!selection || !window.terminalAPI) return false;
+    window.terminalAPI.copySelection(selection);
+    return true;
+  }
+
+  function pasteIntoTerminal() {
+    if (!window.terminalAPI) return;
+    // Quem lê a área de transferência é o processo principal, que também
+    // mostra a confirmação quando o texto executa sozinho. O conteúdo não
+    // passa por aqui.
+    Promise.resolve(window.terminalAPI.pasteIntoTerminal()).then((res) => {
+      // Se a pessoa marcou "não avisar novamente" no diálogo, o checkbox das
+      // preferências precisa refletir isso sem precisar reabrir a aba.
+      if (res && res.warnDisabled && el && el.warnOnPaste) {
+        el.warnOnPaste.checked = false;
+        if (settings && settings.behavior) settings.behavior.warnOnPaste = false;
+      }
+    }).catch(() => {});
+  }
+
+  // `attachCustomKeyEventHandler` roda antes de o xterm tratar a tecla, e só
+  // quando o terminal tem o foco — que é a razão de o atalho viver aqui e não
+  // como acelerador de menu: um acelerador vale para a janela inteira e
+  // colaria no PTY mesmo com o foco no campo de senha.
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown') return true;
+
+    const ctrl = event.ctrlKey || event.metaKey;
+    const key = event.key;
+
+    if (ctrl && event.shiftKey && (key === 'C' || key === 'c')) {
+      // Com seleção, copia. Sem seleção, deixa passar: Ctrl+Shift+C sem nada
+      // selecionado não deveria engolir a tecla em silêncio.
+      return !copySelection();
+    }
+    if (ctrl && event.shiftKey && (key === 'V' || key === 'v')) {
+      pasteIntoTerminal();
+      return false;
+    }
+    if (ctrl && !event.shiftKey && key === 'Insert') {
+      return !copySelection();
+    }
+    if (event.shiftKey && !ctrl && key === 'Insert') {
+      pasteIntoTerminal();
+      return false;
+    }
+    return true;
+  });
+
+  // Menu de contexto nativo. A seleção vai junto para que "Copiar" funcione
+  // sem um segundo round-trip; "Colar" chama o mesmo caminho do atalho, com a
+  // mesma confirmação.
+  terminalContainer.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    if (window.terminalAPI && window.terminalAPI.showTerminalMenu) {
+      window.terminalAPI.showTerminalMenu(term.getSelection() || '');
+    }
+  });
+
   // Estados que têm indicador visual próprio no CSS. Os demais reaproveitam
   // o estado mais próximo para não deixar o indicador sem cor.
   const INDICATOR_STATE = {
@@ -828,6 +899,7 @@ document.addEventListener('DOMContentLoaded', () => {
     scrollSensitivity: document.getElementById('scrollSensitivity'),
     minimumContrastRatio: document.getElementById('minimumContrastRatio'),
     rightClickSelectsWord: document.getElementById('rightClickSelectsWord'),
+    warnOnPaste: document.getElementById('warnOnPaste'),
     drawBoldTextInBrightColors: document.getElementById('drawBoldTextInBrightColors'),
     btnReset: document.getElementById('btnResetOptions'),
     saved: document.getElementById('optSaved'),
@@ -1033,6 +1105,7 @@ document.addEventListener('DOMContentLoaded', () => {
     el.scrollSensitivity.value = settings.behavior.scrollSensitivity;
     el.minimumContrastRatio.value = settings.behavior.minimumContrastRatio;
     el.rightClickSelectsWord.checked = settings.behavior.rightClickSelectsWord;
+    el.warnOnPaste.checked = settings.behavior.warnOnPaste !== false;
     el.drawBoldTextInBrightColors.checked = settings.behavior.drawBoldTextInBrightColors;
 
     document.getElementById('fontSizeOut').value = `${settings.font.size}px`;
@@ -1108,6 +1181,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const switches = [
       [el.cursorBlink, (v) => { settings.cursor.blink = v; }],
       [el.rightClickSelectsWord, (v) => { settings.behavior.rightClickSelectsWord = v; }],
+      [el.warnOnPaste, (v) => { settings.behavior.warnOnPaste = v; }],
       [el.drawBoldTextInBrightColors, (v) => { settings.behavior.drawBoldTextInBrightColors = v; }],
     ];
 
@@ -1190,6 +1264,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!btnDisconnect.disabled) btnDisconnect.click();
     });
     window.terminalAPI.onMenuOptions(() => showTab('options'));
+    window.terminalAPI.onMenuCopy(() => copySelection());
+    window.terminalAPI.onMenuPaste(() => pasteIntoTerminal());
+    window.terminalAPI.onMenuSelectAll(() => {
+      showTab('terminal');
+      term.selectAll();
+      term.focus();
+    });
+    window.terminalAPI.onMenuClear(() => {
+      showTab('terminal');
+      term.clear();
+      term.focus();
+    });
   }
 
   async function initSettings() {

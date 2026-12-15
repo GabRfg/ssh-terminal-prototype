@@ -2,7 +2,7 @@
 
 *[Arquitetura](arquitetura.md) · [Segurança](seguranca.md) · [Recursos](recursos.md) · [Armadilhas](armadilhas.md) · [Testes](testes.md) · [← README](../README.md)*
 
-**129 verificações em 14 arquivos**, mais dois testes que abrem o app de verdade.
+**151 verificações em 15 arquivos**, mais dois testes que abrem o app de verdade.
 
 Testar um cliente SSH esbarra num problema prático: quase tudo que importa
 acontece contra um servidor remoto, dentro do Electron, atrás de uma interface
@@ -30,11 +30,13 @@ não importam o Electron** — recebem o que precisam por parâmetro. Assim roda
 | `security.test.js` | Protocolos de link aceitos e recusados, URL com credencial embutida, validação do remetente de IPC |
 | `profile-store.test.js` | Campos validados, e que um `password` enviado junto é descartado em vez de gravado |
 | `quit-prompt.test.js` | Qual dos três avisos aparece, e a precedência de transferência em andamento |
+| `paste-guard.test.js` | Classificação de colagens (quebra no fim, várias linhas, CR sozinho, escape, inversão de direção, limite de tamanho) e o fluxo de confirmação com tudo injetado |
 | `window-state.test.js` | Posição salva com dois monitores revalidada contra um só |
 | `sftp.test.js` | Validação de caminhos e nomes (13 nomes recusados, travessia de diretório incluída), tradução dos códigos de status, limite de transferências, e a garantia de que a validação acontece **antes** de o canal SFTP abrir |
 | `local-files.test.js` | Pastas autorizadas, contenção conferida depois do `realpath`, locais protegidos, regras de nome do Windows |
 | `port-forwarder.test.js` | Validação de regras, 8 MiB atravessando com sha256 conferido, 12 conexões simultâneas, dados enviados antes de o canal abrir, porta ocupada, falha de canal isolada, liberação da porta ao fechar |
 | `renderer.profiles.test.js` | A interface de conexões salvas, num DOM mínimo montado a partir do `index.html` de verdade — inclusive que nenhuma senha chega a ela |
+| `renderer.profiles.test.js` (teclas) | Os atalhos de copiar e colar sobre o handler de teclas real do xterm — inclusive que **Ctrl+C e Ctrl+V não são interceptados** |
 
 ---
 
@@ -115,6 +117,7 @@ verificadas desligando cada uma e confirmando que algum teste quebra:
 | A contenção conferida depois do `realpath` | `local-files.test.js` |
 | A checagem do destino antes de gravar | `sftp.ssh.test.js` |
 | Trocar o `sftpHandler` içado de volta para `const` | `main-wiring.test.js` |
+| A checagem de quebra de linha no `paste-guard` | `paste-guard.test.js` |
 
 O último é o mais ilustrativo: com a mutação aplicada, o `node --check`
 continuou passando — era erro de execução, não de sintaxe — e só o teste de

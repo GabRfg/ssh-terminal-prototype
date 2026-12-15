@@ -111,6 +111,9 @@ const DEFAULTS = Object.freeze({
     rightClickSelectsWord: false,
     drawBoldTextInBrightColors: true,
     minimumContrastRatio: 1,
+    // Não é opção do xterm.js: decide se uma colagem com quebra de linha ou
+    // caractere de controle pede confirmação antes de ir para o PTY.
+    warnOnPaste: true,
   },
 });
 
@@ -203,6 +206,7 @@ function sanitize(input) {
       rightClickSelectsWord: bool(rawBehavior.rightClickSelectsWord, DEFAULTS.behavior.rightClickSelectsWord),
       drawBoldTextInBrightColors: bool(rawBehavior.drawBoldTextInBrightColors, DEFAULTS.behavior.drawBoldTextInBrightColors),
       minimumContrastRatio: num(rawBehavior.minimumContrastRatio, { min: 1, max: 21, fallback: DEFAULTS.behavior.minimumContrastRatio }),
+      warnOnPaste: bool(rawBehavior.warnOnPaste, DEFAULTS.behavior.warnOnPaste),
     },
   };
 }

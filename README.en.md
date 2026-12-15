@@ -41,6 +41,8 @@ specification, and the implementation is my own on top of open libraries.
   download queues with whole directories, conflicts, cancellation and a log.
 - **Saved connections** holding name, host, port and username — the password is
   never stored, under any configuration.
+- **Copy and paste** via Ctrl+Shift+C/V and a context menu, with a confirmation
+  before pasting multiple lines — Ctrl+C and Ctrl+V still go to the server.
 - **Preferences** for palette, font and terminal behaviour, applied live and
   validated in the main process.
 
@@ -83,7 +85,7 @@ comparable with the output of
 local container or a VM of your own.
 
 ```bash
-npm test               # 129 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
+npm test               # 151 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
 npm run test:electron  # the real app: window restrictions and the Files tab end to end
 ```
 
@@ -150,9 +152,6 @@ client:
   cleared as soon as the session opens.
 - **No terminal tabs and no session persistence** beyond profiles: one session at
   a time, and tunnels are not restored.
-- **No copy and paste in the terminal.** xterm.js does not implement the
-  clipboard, and Ctrl+C/Ctrl+V belong to the remote process — the alternative
-  path is missing.
 - **SFTP transfers do not resume.** An interrupted transfer restarts from zero;
   remote editing and directory sync do not exist. Deleting a remote directory
   requires it to be empty, by design.

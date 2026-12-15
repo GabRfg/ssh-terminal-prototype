@@ -153,6 +153,17 @@ Module._load = function (request, ...rest) {
     for (const proibido of ['CmdOrCtrl+C', 'CmdOrCtrl+V']) {
       assert.ok(!aceleradores.includes(proibido), `${proibido} não pode virar atalho de menu`);
     }
+
+    // Copiar e colar também não: um acelerador de menu vale para a janela
+    // inteira e dispararia com o foco no campo de senha, colando no PTY. O
+    // atalho é tratado dentro do terminal, onde o foco está certo.
+    for (const proibido of ['CmdOrCtrl+Shift+C', 'CmdOrCtrl+Shift+V']) {
+      assert.ok(!aceleradores.includes(proibido),
+        `${proibido} não pode ser acelerador de menu: vale para a janela inteira`);
+    }
+    for (const esperado of ['Copiar seleção do terminal (Ctrl+Shift+C)', 'Colar no terminal (Ctrl+Shift+V)']) {
+      assert.ok(rotulos.includes(esperado), `falta "${esperado}" no menu Editar`);
+    }
     ok('menu tem os itens esperados e não sequestra Ctrl+C nem Ctrl+V');
   }
 

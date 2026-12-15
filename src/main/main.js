@@ -2,7 +2,7 @@
  * Main Process - Inicialização do ciclo de vida da janela Electron
  * e ponte IPC bidirecional com o serviço de SSH.
  */
-const { Menu, app, BrowserWindow, ipcMain, dialog, screen, session, shell } = require('electron');
+const { Menu, app, BrowserWindow, clipboard, ipcMain, dialog, screen, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { SshService } = require('./ssh-service');
@@ -13,6 +13,7 @@ const { SftpService } = require('./sftp-service');
 const { LocalFiles } = require('./local-files');
 const { ProfileStore } = require('./profile-store');
 const { describeQuit } = require('./quit-prompt');
+const { pasteFlow, MAX_PASTE_CHARS } = require('./paste-guard');
 const { WindowState, DEFAULT_WIDTH, DEFAULT_HEIGHT, MIN_WIDTH, MIN_HEIGHT } = require('./window-state');
 const { TransferQueue, formatBytes } = require('./transfer-queue');
 const { checkLocalName, displayName } = require('./file-names');
@@ -283,6 +284,21 @@ function buildMenu() {
       ],
     },
     {
+      label: 'Editar',
+      submenu: [
+        // Sem `accelerator`: um atalho de menu vale para a janela inteira e
+        // dispararia também com o foco num campo de texto, colando no PTY
+        // quem só queria colar no campo de senha. O atalho de verdade é
+        // tratado dentro do terminal, onde o foco está certo por definição;
+        // aqui o rótulo apenas informa qual é.
+        { label: 'Copiar seleção do terminal (Ctrl+Shift+C)', click: enviar('menu:copy') },
+        { label: 'Colar no terminal (Ctrl+Shift+V)', click: enviar('menu:paste') },
+        { type: 'separator' },
+        { label: 'Selecionar tudo no terminal', click: enviar('menu:select-all') },
+        { label: 'Limpar terminal', click: enviar('menu:clear') },
+      ],
+    },
+    {
       label: 'Exibir',
       submenu: [
         { label: 'Aumentar fonte', accelerator: 'CmdOrCtrl+Plus', click: enviar('menu:zoom', 1) },
@@ -297,6 +313,88 @@ function buildMenu() {
   ];
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/**
+ * Copia para a área de transferência o que o Renderer selecionou no terminal.
+ * O texto é do próprio Renderer (a seleção do xterm), então não há fronteira
+ * de confiança a defender aqui — só o limite de tamanho.
+ */
+function copyFromTerminal(text) {
+  if (typeof text !== 'string' || text.length === 0) return { copied: false };
+  clipboard.writeText(text.slice(0, MAX_PASTE_CHARS));
+  return { copied: true, chars: Math.min(text.length, MAX_PASTE_CHARS) };
+}
+
+/**
+ * Cola no PTY, perguntando antes quando o texto executa sozinho.
+ *
+ * O Renderer não manda o texto e não recebe o texto: ele só pede a colagem.
+ * Quem lê a área de transferência, confere, pergunta e escreve no stream é
+ * este processo — a área de transferência pode ter vindo de um gerenciador
+ * de senhas, e não há motivo para ela passar pela janela.
+ *
+ * A confirmação é nativa pelo mesmo motivo do diálogo de links: ela mostra o
+ * que realmente vai ser enviado, não o que o Renderer afirma.
+ */
+async function pasteIntoTerminal() {
+  // `isConnected` é propriedade no SshService, não método.
+  if (!sshService || !sshService.isConnected) return { sent: false, reason: 'disconnected' };
+
+  const settings = await settingsStore.load();
+  // Fica true se a pessoa marcar "não avisar novamente" no diálogo, para o
+  // Renderer atualizar o checkbox das preferências sem um canal novo só
+  // para isso.
+  let warnDisabled = false;
+
+  const result = await pasteFlow({
+    readClipboard: () => clipboard.readText(),
+    warn: settings.behavior.warnOnPaste !== false,
+    send: (text) => sshService.sendData(text),
+    confirm: async (info) => {
+      if (info.kind === 'too-large') {
+        await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          buttons: ['Entendi'],
+          noLink: true,
+          title: 'Colagem recusada',
+          message: info.message,
+          detail: info.detail,
+        });
+        return false;
+      }
+
+      const { response, checkboxChecked } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        buttons: ['Cancelar', info.confirmLabel],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: 'Confirmar colagem',
+        message: info.message,
+        detail: info.detail,
+        checkboxLabel: 'Não avisar novamente',
+        checkboxChecked: false,
+      });
+
+      // Desligar o aviso é preferência, e fica gravada como qualquer outra.
+      // Sem a válvula de escape, quem cola bloco grande o dia inteiro
+      // desativa o app mentalmente e passa a clicar sem ler — o oposto do
+      // objetivo. Gravar só depois da resposta: marcar o checkbox e cancelar
+      // é uma combinação legítima ("não quero isto agora, nem no futuro").
+      if (checkboxChecked) {
+        await settingsStore.save({
+          ...settings,
+          behavior: { ...settings.behavior, warnOnPaste: false },
+        });
+        warnDisabled = true;
+      }
+
+      return response === 1;
+    },
+  });
+
+  return { ...result, warnDisabled };
 }
 
 function setupIpcBridge() {
@@ -325,7 +423,38 @@ function setupIpcBridge() {
     sshService.resolveHostKeyPrompt(accepted);
   });
 
-  // 6. Identidades registradas: listar e remover.
+  // 6. Área de transferência do terminal.
+  //
+  //    Ctrl+Shift+C e Ctrl+Shift+V, e não Ctrl+C/Ctrl+V: num terminal essas
+  //    duas pertencem ao processo remoto (Ctrl+C interrompe o comando).
+  //    Por isso o menu também não as registra como atalho.
+  handleTrusted('terminal:copy', async (event, text) => copyFromTerminal(text));
+  handleTrusted('terminal:paste', async () => pasteIntoTerminal());
+
+  // Menu de contexto do terminal, montado nativamente para que "Colar" passe
+  // exatamente pelo mesmo caminho do atalho, com a mesma confirmação.
+  onTrusted('terminal:context-menu', (event, payload) => {
+    const selection = payload && typeof payload.selection === 'string' ? payload.selection : '';
+    const conectado = Boolean(sshService && sshService.isConnected);
+
+    Menu.buildFromTemplate([
+      {
+        label: 'Copiar',
+        enabled: selection.length > 0,
+        click: () => copyFromTerminal(selection),
+      },
+      {
+        label: 'Colar',
+        enabled: conectado,
+        click: () => { pasteIntoTerminal(); },
+      },
+      { type: 'separator' },
+      { label: 'Selecionar tudo', click: () => sendToRenderer('menu:select-all') },
+      { label: 'Limpar terminal', click: () => sendToRenderer('menu:clear') },
+    ]).popup({ window: mainWindow });
+  });
+
+  // 7. Identidades registradas: listar e remover.
   //
   //    Remover é o que o alerta de chave trocada manda fazer, e o painel de
   //    preferências lista o que está registrado. O store já tinha `list()`
