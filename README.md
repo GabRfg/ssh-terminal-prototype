@@ -150,6 +150,13 @@ sequenceDiagram
     túneis) ou ocioso.
   - Função pura, para que a escolha seja testável fora do Electron.
 
+- **`src/main/window-state.js`**:
+  - Lembra o tamanho e a posição da janela entre execuções, e revalida a
+    posição salva contra os monitores ligados agora — uma posição gravada com
+    dois monitores vira coordenada fora da tela quando o segundo é
+    desconectado.
+  - A validação é pura, testável fora do Electron.
+
 - **`src/main/security.js`**:
   - Restrições da janela: sem navegação, sem janelas novas, sem webview, sem
     permissões do navegador. Valida o remetente de cada mensagem IPC e os links
@@ -239,6 +246,24 @@ produz, e não há como distinguir os dois no momento da conexão. Oferecer um b
 de "aceitar mesmo assim" transformaria a proteção em um aviso que se clica sem
 ler. Para o caso legítimo, a identidade registrada precisa ser removida de forma
 deliberada, via `forgetHost(host, port)`.
+
+### Remover uma identidade registrada
+
+O caso 2 recusa a conexão e deixa o usuário com uma única saída: remover a
+identidade registrada. O app dizia exatamente isso e não oferecia como — o
+`forgetHost` existia em toda a ponte e nenhum botão o chamava.
+
+Agora o alerta de chave trocada abre um diálogo com as duas impressões digitais
+lado a lado, a registrada e a recebida agora, e um botão **Remover identidade**.
+O foco começa em "Manter registrada": remover é a ação destrutiva, e um Enter
+distraído não deveria apagar a identidade que protege a conexão.
+
+O painel de preferências também lista todas as identidades registradas — host,
+algoritmo, impressão digital e a data em que foi aceita — com um botão de
+esquecer por linha, apoiado no `KnownHostsStore.list()`, que existia desde o
+início sem nada chamá-lo. Entradas marcadas como conflito (duas grafias do
+mesmo host com chaves diferentes) aparecem destacadas, porque removê-las é a
+única saída.
 
 ### Onde as identidades ficam
 
@@ -718,7 +743,7 @@ ele e um cliente real:
   túneis, o SFTP (incluindo um servidor SFTP de verdade apoiado em disco), as
   pastas autorizadas e as filas, o store de perfis e a interface de conexões
   salvas no Renderer (inclusive que nenhuma senha chega a nenhum dos dois) e o
-  aviso de fechamento.
+  aviso de fechamento e o estado da janela.
   `npm run test:electron` cobre as restrições da janela e a aba Arquivos no app
   real. O restante da interface é verificado manualmente.
 

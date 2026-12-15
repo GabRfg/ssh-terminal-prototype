@@ -107,6 +107,7 @@ sequenceDiagram
 | `src/main/local-files.js`, `src/main/file-names.js` | The local side of the dual pane: only sees folders the user authorized in a native dialog, checks every path again after resolving links, and blocks sensitive locations (`.ssh`, `AppData`, `.aws`, `.gnupg`...). Also the Windows filename rules applied to names coming from the server: reserved names (`CON`, `NUL`), `:` (NTFS alternate streams), trailing dot or space, control and bidi-override characters (`U+202E`) |
 | `src/main/transfer-queue.js` | Upload and download queues on top of `SftpService`: whole folders, conflicts (overwrite, keep both, skip), cancellation and log |
 | `src/main/quit-prompt.js` | Decides which warning to show before the window closes: a transfer in progress (closing aborts it), an open SSH session (closing drops it and its tunnels), or idle. Pure function, so the choice is testable without Electron |
+| `src/main/window-state.js` | Remembers the window's size and position between runs, and revalidates the saved position against the monitors currently attached — a position saved with two displays becomes an off-screen coordinate when the second one is unplugged. Pure validation, testable without Electron |
 | `src/main/security.js` | Window restrictions: no navigation, no new windows, no webview, no browser permissions. Validates the sender of every IPC message and the links sent to the system browser |
 | `src/main/settings-store.js` | Terminal preferences: defaults, preset palettes, validation and persistence; also translates them into `xterm.js` options |
 | `src/main/profile-store.js` | Saved connections: name, host, port, username. Validates renderer input and rebuilds the stored object from the validated fields, so a password sent alongside is discarded rather than written. No cipher, because nothing secret is kept |
@@ -174,6 +175,24 @@ way to tell the two apart at connection time. Offering an "accept anyway" button
 would turn the protection into a warning people click through. For the legitimate
 case, the recorded identity has to be removed deliberately, via
 `forgetHost(host, port)`.
+
+### Removing a registered identity
+
+Case 2 refuses the connection and leaves the user with one way forward:
+removing the registered identity. The app used to say exactly that and offer no
+way to do it — `forgetHost` existed across the whole bridge and no button
+called it.
+
+Now the changed-key alert opens a dialog with both fingerprints side by side,
+the registered one and the one just received, and a **Remove identity** button.
+The focus starts on "Keep registered": removing is the destructive action, and
+a distracted Enter should not delete the identity that protects the connection.
+
+The preferences panel also lists every registered identity — host, algorithm,
+fingerprint and the date it was accepted — with a per-row forget button, built
+on `KnownHostsStore.list()`, which had existed from the start with nothing
+calling it. Entries marked as a conflict (two spellings of the same host with
+different keys) stand out, because removing them is the only way out.
 
 ### Where identities live
 
@@ -678,7 +697,8 @@ and a real client:
   verification, preference validation, the security rules, tunnels, SFTP
   (including a genuine disk-backed SFTP server), the authorized folders and the
   queues, the profile store and the saved-connections UI in the renderer
-  (including that no password reaches either), and the close warning.
+  (including that no password reaches either), the close warning and the window
+  state.
   `npm run test:electron` covers the window restrictions and the Files tab in
   the real app. The rest of the UI is verified by hand.
 

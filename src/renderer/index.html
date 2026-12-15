@@ -317,6 +317,18 @@
           </div>
         </section>
 
+        <section class="opt-section">
+          <h2 class="opt-title">Identidades de host registradas</h2>
+          <p class="opt-note">
+            Cada servidor aceito na primeira conexão fica registrado aqui. Se a
+            chave de um deles mudar, a conexão é recusada até a identidade ser
+            removida — faça isso só depois de confirmar com quem administra o
+            servidor que a troca foi legítima.
+          </p>
+          <p class="hosts-empty" id="hostsEmpty">Nenhum host registrado ainda.</p>
+          <ul class="hosts-list" id="hostsList"></ul>
+        </section>
+
         <footer class="opt-footer">
           <span class="opt-saved" id="optSaved"></span>
           <button class="btn danger" id="btnResetOptions">Restaurar padrões</button>
@@ -357,6 +369,40 @@
       <div class="modal-actions">
         <button id="btnRejectHostKey" class="btn danger">Cancelar conexão</button>
         <button id="btnAcceptHostKey" class="btn primary">Aceitar e registrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chave do host mudou: o único caminho de volta é remover a identidade
+       registrada, e até agora o app mandava fazer isso sem oferecer como. -->
+  <div class="modal-overlay hidden" id="hostChangedModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="hostChangedTitle">
+      <h2 class="modal-title danger-title" id="hostChangedTitle">
+        A identificação do host remoto mudou
+      </h2>
+
+      <p class="modal-text">
+        A chave apresentada por <strong id="hostChangedHost"></strong> não é a
+        que está registrada. Isso acontece quando o servidor é reinstalado — e
+        é também exatamente o que um ataque man-in-the-middle produz.
+      </p>
+
+      <dl class="fingerprint-box">
+        <dt>Registrada</dt>
+        <dd class="fingerprint" id="hostChangedExpected"></dd>
+        <dt>Recebida agora</dt>
+        <dd class="fingerprint" id="hostChangedReceived"></dd>
+      </dl>
+
+      <p class="modal-hint">
+        Nenhuma credencial foi enviada. Antes de remover a identidade, confirme
+        a impressão digital nova com quem administra o servidor. No servidor:<br>
+        <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
+      </p>
+
+      <div class="modal-actions">
+        <button id="btnKeepHostKey" class="btn">Manter registrada</button>
+        <button id="btnForgetHostKey" class="btn danger">Remover identidade</button>
       </div>
     </div>
   </div>

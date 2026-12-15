@@ -2,7 +2,7 @@
  * Main Process - Inicialização do ciclo de vida da janela Electron
  * e ponte IPC bidirecional com o serviço de SSH.
  */
-const { app, BrowserWindow, ipcMain, dialog, session, shell } = require('electron');
+const { Menu, app, BrowserWindow, ipcMain, dialog, screen, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { SshService } = require('./ssh-service');
@@ -13,6 +13,7 @@ const { SftpService } = require('./sftp-service');
 const { LocalFiles } = require('./local-files');
 const { ProfileStore } = require('./profile-store');
 const { describeQuit } = require('./quit-prompt');
+const { WindowState, DEFAULT_WIDTH, DEFAULT_HEIGHT, MIN_WIDTH, MIN_HEIGHT } = require('./window-state');
 const { TransferQueue, formatBytes } = require('./transfer-queue');
 const { checkLocalName, displayName } = require('./file-names');
 const {
@@ -36,6 +37,7 @@ let localFiles = null;
 let profileStore = null;
 /** Vira true depois que o usuário confirma, para não perguntar duas vezes. */
 let allowClose = false;
+let windowState = null;
 let transferQueue = null;
 
 /** Itens da fila que ainda vão se perder se o app fechar agora. */
@@ -69,13 +71,26 @@ async function confirmClose() {
   return response === 1;
 }
 
-function createWindow() {
+const BASE_TITLE = 'SSH Terminal';
+
+/**
+ * O título diz com quem a sessão está aberta. Com várias janelas no alt-tab,
+ * "SSH Terminal" em todas não ajuda ninguém.
+ */
+function updateTitle() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const alvo = sshService && sshService.isConnected ? sshService.target : null;
+  mainWindow.setTitle(alvo ? `${alvo} — ${BASE_TITLE}` : BASE_TITLE);
+}
+
+function createWindow({ bounds = null, maximized = false } = {}) {
   mainWindow = new BrowserWindow({
-    width: 1000,
-    height: 700,
-    minWidth: 700,
-    minHeight: 500,
-    title: 'Protótipo SSH Terminal - Electron + ssh2 + xterm.js',
+    // `bounds` vem do estado salvo e já passou pela validação contra os
+    // monitores de agora; null quer dizer "deixa o Electron centralizar".
+    ...(bounds || { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT }),
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    title: BASE_TITLE,
     backgroundColor: '#181a1f',
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
@@ -88,6 +103,10 @@ function createWindow() {
     },
   });
 
+  if (maximized) {
+    mainWindow.maximize();
+  }
+
   mainWindow.loadFile(INDEX_PATH);
 
   // Fechar é cancelável; `closed` já não é. O diálogo é assíncrono e o evento
@@ -98,11 +117,20 @@ function createWindow() {
       return;
     }
     event.preventDefault();
-    confirmClose().then((ok) => {
-      if (ok && mainWindow && !mainWindow.isDestroyed()) {
-        allowClose = true;
-        mainWindow.destroy();
+    confirmClose().then(async (ok) => {
+      if (!ok || !mainWindow || mainWindow.isDestroyed()) return;
+
+      // getNormalBounds(), e não getBounds(): com a janela maximizada o
+      // segundo devolve o tamanho da tela, e restaurar isso deixaria a
+      // janela presa em tela cheia para sempre.
+      if (windowState) {
+        await windowState
+          .save({ bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() })
+          .catch((err) => console.warn('não foi possível salvar o estado da janela:', err.message));
       }
+
+      allowClose = true;
+      mainWindow.destroy();
     });
   });
 
@@ -229,6 +257,48 @@ function handleTrusted(channel, handler) {
 }
 
 // Configuração dos canais de comunicação IPC
+/**
+ * Menu mínimo, no lugar do padrão do Electron — que vem em inglês e com
+ * Toggle DevTools.
+ *
+ * Os atalhos de zoom ficam aqui porque um acelerador de menu captura a tecla
+ * antes de ela chegar ao xterm, o que evita ter dois caminhos para a mesma
+ * ação. Ctrl+C e Ctrl+V ficam DE FORA de propósito: num terminal, Ctrl+C
+ * precisa chegar ao processo remoto.
+ */
+function buildMenu() {
+  const enviar = (canal, payload) => () => sendToRenderer(canal, payload);
+
+  const template = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    {
+      label: 'Sessão',
+      submenu: [
+        { label: 'Conectar', accelerator: 'CmdOrCtrl+N', click: enviar('menu:connect') },
+        { label: 'Desconectar', accelerator: 'CmdOrCtrl+D', click: enviar('menu:disconnect') },
+        { type: 'separator' },
+        { label: 'Preferências', accelerator: 'CmdOrCtrl+,', click: enviar('menu:options') },
+        { type: 'separator' },
+        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit', label: 'Sair' },
+      ],
+    },
+    {
+      label: 'Exibir',
+      submenu: [
+        { label: 'Aumentar fonte', accelerator: 'CmdOrCtrl+Plus', click: enviar('menu:zoom', 1) },
+        // O teclado numérico e a tecla de cima mandam códigos diferentes.
+        { label: 'Aumentar fonte', accelerator: 'CmdOrCtrl+=', visible: false, click: enviar('menu:zoom', 1) },
+        { label: 'Diminuir fonte', accelerator: 'CmdOrCtrl+-', click: enviar('menu:zoom', -1) },
+        { label: 'Tamanho padrão', accelerator: 'CmdOrCtrl+0', click: enviar('menu:zoom', 0) },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: 'Tela cheia' },
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function setupIpcBridge() {
   // 1. Conexão SSH solicitada pelo Renderer
   onTrusted('ssh:connect', (event, config) => {
@@ -255,10 +325,22 @@ function setupIpcBridge() {
     sshService.resolveHostKeyPrompt(accepted);
   });
 
-  // 6. Remoção deliberada de uma identidade registrada
+  // 6. Identidades registradas: listar e remover.
+  //
+  //    Remover é o que o alerta de chave trocada manda fazer, e o painel de
+  //    preferências lista o que está registrado. O store já tinha `list()`
+  //    desde o início e nada o chamava.
   handleTrusted('ssh:forget-host', async (event, { host, port }) => {
     return sshService.forgetHost(host, port);
   });
+
+  sftpHandler('ssh:known-hosts', async () => ({ hosts: await sshService.knownHosts.list() }));
+
+  // Pelo identificador já normalizado (`host:porta`), que é o que a lista
+  // devolve e o que o alerta de chave trocada mostra.
+  sftpHandler('ssh:forget-host-id', async ({ hostId } = {}) => ({
+    forgotten: await sshService.knownHosts.remove(String(hostId)),
+  }));
 
   // 7. Preferências de aparência e comportamento do terminal.
   //    Cada resposta devolve tanto as preferências normalizadas quanto as
@@ -339,14 +421,18 @@ function setupIpcBridge() {
   //     Windows (file-names.js). Apagar, aqui ou lá, pede confirmação nativa.
   //
   //     Erros voltam como { ok: false, error } pelo mesmo motivo dos túneis.
-  const sftpHandler = (channel, fn) =>
-    handleTrusted(channel, async (event, ...args) => {
+  //    Declaração de função, e não `const`: assim ela é içada para o topo do
+  //    escopo e um handler registrado acima desta linha continua funcionando.
+  //    Como `const`, isso era um ReferenceError só em tempo de execução.
+  function sftpHandler(channel, fn) {
+    return handleTrusted(channel, async (event, ...args) => {
       try {
         return { ok: true, ...(await fn(...args)) };
       } catch (err) {
         return { ok: false, error: err.message, code: err.code };
       }
     });
+  }
 
   const asList = (value, max = 1000) => {
     const list = Array.isArray(value) ? value : [value];
@@ -521,7 +607,10 @@ function setupIpcBridge() {
 
   // Relé de eventos do SshService -> Renderer (via webContents)
   sshService.on('data', (data) => sendToRenderer('ssh:incoming-data', data));
-  sshService.on('status', (info) => sendToRenderer('ssh:status-change', info));
+  sshService.on('status', (info) => {
+    sendToRenderer('ssh:status-change', info);
+    updateTitle();
+  });
   sshService.on('error', (err) => sendToRenderer('ssh:error', err));
 
   // Verificação de host: pedido de confirmação e alerta de chave trocada
@@ -546,7 +635,7 @@ app.on('web-contents-created', (_event, contents) => {
   hardenWebContents(contents, { appUrl: APP_URL, onBlocked: logBlocked });
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   denyAllPermissions(session.defaultSession, logBlocked);
 
   // app.getPath('userData') só está disponível depois do app pronto.
@@ -568,11 +657,16 @@ app.whenReady().then(() => {
     confirmBatch,
   });
 
-  setupIpcBridge();
-  createWindow();
+  windowState = new WindowState({ storePath: path.join(userData, 'window-state.json') });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  setupIpcBridge();
+  buildMenu();
+  createWindow(await windowState.load(screen.getAllDisplays().map((d) => d.workArea)));
+
+  app.on('activate', async () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow(await windowState.load(screen.getAllDisplays().map((d) => d.workArea)));
+    }
   });
 });
 

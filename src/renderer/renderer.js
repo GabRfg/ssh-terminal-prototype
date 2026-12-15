@@ -25,6 +25,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const hostKeyType = document.getElementById('hostKeyType');
   const hostKeyFingerprint = document.getElementById('hostKeyFingerprint');
   const btnAcceptHostKey = document.getElementById('btnAcceptHostKey');
+  const hostChangedModal = document.getElementById('hostChangedModal');
+  const hostChangedHost = document.getElementById('hostChangedHost');
+  const hostChangedExpected = document.getElementById('hostChangedExpected');
+  const hostChangedReceived = document.getElementById('hostChangedReceived');
+  const btnForgetHostKey = document.getElementById('btnForgetHostKey');
+  const btnKeepHostKey = document.getElementById('btnKeepHostKey');
+  const hostsList = document.getElementById('hostsList');
+  const hostsEmpty = document.getElementById('hostsEmpty');
   const btnRejectHostKey = document.getElementById('btnRejectHostKey');
 
   // Abas e painéis
@@ -341,7 +349,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const password = passwordInput.value;
 
     if (!host || !username) {
-      alert('Por favor, informe ao menos o Host e o Usuário.');
+      showProfileNote('Informe ao menos o host e o usuário para conectar.', 'warn');
+      hostInput.focus();
       return;
     }
 
@@ -407,6 +416,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 5. Chave de um host conhecido mudou: alerta explícito no terminal
     window.terminalAPI.onHostKeyChanged((info) => {
+      openHostChanged(info);
       term.writeln('\r\n\x1b[1;41;97m  ATENÇÃO: A IDENTIFICAÇÃO DO HOST REMOTO MUDOU  \x1b[0m');
       term.writeln('\x1b[1;31mIsso pode indicar um ataque man-in-the-middle.\x1b[0m');
       term.writeln(`\x1b[31mHost:      \x1b[0m${info.hostId}`);
@@ -427,6 +437,120 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let previewTerm = null;
   let previewFit = null;
+
+  /*
+  =========================================================================
+    Identidades de host
+  =========================================================================
+
+    O alerta de chave trocada manda remover a identidade registrada. Sem este
+    modal, não havia como: o `forgetHost` existia na ponte desde o início e
+    nenhum botão o chamava.
+  */
+
+  /** Identidade cuja remoção está sendo oferecida no modal. */
+  let hostChangedId = null;
+
+  function openHostChanged(info) {
+    hostChangedId = info.hostId;
+    hostChangedHost.textContent = info.hostId;
+    hostChangedExpected.textContent = info.expected;
+    hostChangedReceived.textContent = info.received;
+    hostChangedModal.classList.remove('hidden');
+    // O foco vai para "Manter": remover é a ação destrutiva, e um Enter
+    // distraído não deveria apagar a identidade que protege a conexão.
+    btnKeepHostKey.focus();
+  }
+
+  function closeHostChanged() {
+    hostChangedModal.classList.add('hidden');
+    hostChangedId = null;
+  }
+
+  btnKeepHostKey.addEventListener('click', closeHostChanged);
+
+  btnForgetHostKey.addEventListener('click', async () => {
+    if (!hostChangedId || !window.terminalAPI) {
+      return;
+    }
+    const alvo = hostChangedId;
+    btnForgetHostKey.disabled = true;
+    try {
+      const res = await window.terminalAPI.forgetHostId(alvo);
+      if (!res.ok) {
+        term.writeln(`\r\n\x1b[31m[Não foi possível remover a identidade: ${res.error}]\x1b[0m`);
+        return;
+      }
+      term.writeln(
+        `\r\n\x1b[33m[Identidade de ${alvo} removida. A próxima conexão vai pedir ` +
+          'confirmação da chave nova.]\x1b[0m\r\n'
+      );
+      closeHostChanged();
+      loadKnownHosts();
+    } finally {
+      btnForgetHostKey.disabled = false;
+    }
+  });
+
+  function formatDate(iso) {
+    if (typeof iso !== 'string') return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+  }
+
+  async function loadKnownHosts() {
+    if (!window.terminalAPI || !window.terminalAPI.knownHosts) return;
+
+    const res = await window.terminalAPI.knownHosts();
+    if (!res.ok) return;
+
+    hostsList.replaceChildren();
+    hostsEmpty.classList.toggle('hidden', res.hosts.length > 0);
+
+    const ordenados = [...res.hosts].sort((a, b) => a.hostId.localeCompare(b.hostId));
+    for (const host of ordenados) {
+      // Uma entrada em conflito não confere com chave nenhuma e recusa a
+      // conexão; removê-la é a única saída, então ela aparece destacada.
+      const conflito = typeof host.fingerprint === 'string' && host.fingerprint.startsWith('CONFLITO');
+
+      const item = document.createElement('li');
+      item.className = `host-item${conflito ? ' conflict' : ''}`;
+
+      const id = document.createElement('div');
+      id.className = 'host-id';
+      // textContent em tudo: hostId e algoritmo passaram por normalização e
+      // filtro no processo principal, mas a impressão digital vem do servidor.
+      id.textContent = host.hostId;
+
+      const meta = document.createElement('div');
+      meta.className = 'host-meta';
+      const quando = formatDate(host.addedAt);
+      meta.textContent = `${host.keyType} · ${host.fingerprint}${quando ? ` · aceita em ${quando}` : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'host-info';
+      info.append(id, meta);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn danger';
+      btn.textContent = 'Esquecer';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const res2 = await window.terminalAPI.forgetHostId(host.hostId);
+        if (!res2.ok) {
+          btn.disabled = false;
+          return;
+        }
+        loadKnownHosts();
+      });
+
+      item.append(info, btn);
+      hostsList.appendChild(item);
+    }
+  }
 
   const TABS = {
     terminal: [tabTerminal, panelTerminal],
@@ -450,6 +574,7 @@ document.addEventListener('DOMContentLoaded', () => {
       term.focus();
     } else if (which === 'options') {
       ensurePreview();
+      loadKnownHosts();
     } else if (which === 'files') {
       // sftp-panel.js carrega as pastas na primeira visita.
       panelFiles.dispatchEvent(new Event('panel-shown'));
@@ -1037,6 +1162,36 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /** Carrega as preferências e as aplica antes de a interface ficar utilizável. */
+  /**
+   * Zoom do terminal: mexe na mesma preferência de tamanho de fonte que o
+   * painel Options, então o valor persiste e a pré-visualização acompanha.
+   *
+   * `delta` 0 volta ao padrão. Os limites são os mesmos que o settings-store
+   * valida (6 a 48), para o valor não ser silenciosamente corrigido depois.
+   */
+  function zoomTerminal(delta) {
+    if (!settings) return;
+
+    const atual = settings.font.size;
+    const novo = delta === 0 ? 14 : Math.min(48, Math.max(6, atual + delta));
+    if (novo === atual) return;
+
+    settings.font.size = novo;
+    commit();
+    renderForm();
+  }
+
+  if (window.terminalAPI && window.terminalAPI.onMenuZoom) {
+    window.terminalAPI.onMenuZoom((delta) => zoomTerminal(Number(delta) || 0));
+    window.terminalAPI.onMenuConnect(() => {
+      if (!btnConnect.disabled) btnConnect.click();
+    });
+    window.terminalAPI.onMenuDisconnect(() => {
+      if (!btnDisconnect.disabled) btnDisconnect.click();
+    });
+    window.terminalAPI.onMenuOptions(() => showTab('options'));
+  }
+
   async function initSettings() {
     if (!window.terminalAPI || !window.terminalAPI.getSettings) {
       return;

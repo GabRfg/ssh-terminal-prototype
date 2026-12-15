@@ -71,6 +71,11 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   queueClear: (direction) => ipcRenderer.invoke('queue:clear', String(direction)),
   queueList: () => ipcRenderer.invoke('queue:list'),
 
+  // Identidades de host registradas: listar e esquecer. Esquecer é o que o
+  // alerta de chave trocada manda fazer, e até agora não tinha interface.
+  knownHosts: () => ipcRenderer.invoke('ssh:known-hosts'),
+  forgetHostId: (hostId) => ipcRenderer.invoke('ssh:forget-host-id', { hostId: String(hostId) }),
+
   // Conexões salvas: nome, host, porta e usuário. A senha não é gravada,
   // então não há nada aqui que a transporte em nenhuma direção.
   listProfiles: () => ipcRenderer.invoke('profiles:list'),
@@ -93,6 +98,12 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   onError: (callback) => subscribe('ssh:error', callback),
   onHostKeyPrompt: (callback) => subscribe('ssh:host-key-prompt', callback),
   onHostKeyChanged: (callback) => subscribe('ssh:host-key-changed', callback),
+
+  // Itens do menu da aplicação, que roda no processo principal.
+  onMenuConnect: (callback) => subscribe('menu:connect', callback),
+  onMenuDisconnect: (callback) => subscribe('menu:disconnect', callback),
+  onMenuOptions: (callback) => subscribe('menu:options', callback),
+  onMenuZoom: (callback) => subscribe('menu:zoom', callback),
   onTunnelOpened: (callback) => subscribe('tunnel:opened', callback),
   onTunnelUpdate: (callback) => subscribe('tunnel:update', callback),
   onTunnelError: (callback) => subscribe('tunnel:error', callback),
