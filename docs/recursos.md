@@ -33,6 +33,8 @@ identidades de host (painel próprio, porque é segurança) e aparência
 | Conectar troca para o terminal sozinho | Ficar no painel de conexão depois de conectar não serve a ninguém |
 | A contagem de identidades vem da mesma carga da lista | Sem segunda chamada ao processo principal só para o número do rail |
 | O rodapé mostra os atalhos | Copiar, colar e buscar são recursos que ninguém encontra sem serem ditos. Um recurso que não se descobre não existe |
+| `color-scheme: dark` e barras de rolagem com tema | No Windows o Chromium desenha os controles nativos na variante clara. A `.xterm-viewport` usa `overflow-y: scroll`, então o trilho existe mesmo sem nada para rolar — era uma faixa branca permanente na borda direita do terminal |
+| `min-width: 0` nos painéis e no terminal | Sem isso o conteúdo de um painel define a largura da janela em vez de caber nela |
 | `.hidden` continua escopada por classe | Não há `.hidden` genérica neste CSS; cada elemento tem a sua regra. O `renderer-html.test.js` falha se alguém marcar um elemento como escondido sem escrever a regra — foi assim que a barra de busca nasceu permanentemente visível |
 
 ---
