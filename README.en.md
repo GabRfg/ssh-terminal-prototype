@@ -30,8 +30,9 @@ specification, and the implementation is my own on top of open libraries.
 
 ## What it does
 
-- **Interactive terminal** with a remote PTY (`xterm-256color`), resizing
-  propagated to the server, and OSC 8 hyperlinks handled behind a confirmation.
+- **Interactive terminal** with a remote PTY (`xterm-256color`), GPU rendering,
+  scrollback search (Ctrl+Shift+F), correct CJK and emoji width, resizing
+  propagated to the server, and OSC 8 hyperlinks behind a confirmation.
 - **Host identity verification** following the OpenSSH model: SHA-256
   fingerprint, confirmation on first connection, and **refusal** when the key
   changes.
@@ -85,7 +86,7 @@ comparable with the output of
 local container or a VM of your own.
 
 ```bash
-npm test               # 151 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
+npm test               # 161 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
 npm run test:electron  # the real app: window restrictions and the Files tab end to end
 ```
 

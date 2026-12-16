@@ -31,8 +31,9 @@ especificação, e a implementação é própria, sobre bibliotecas abertas.
 
 ## O que faz
 
-- **Terminal interativo** com PTY remoto (`xterm-256color`), redimensionamento
-  propagado ao servidor e hyperlinks OSC 8 tratados com confirmação.
+- **Terminal interativo** com PTY remoto (`xterm-256color`), renderização por
+  GPU, busca no histórico (Ctrl+Shift+F), largura correta de CJK e emoji,
+  redimensionamento propagado ao servidor e hyperlinks OSC 8 com confirmação.
 - **Verificação da identidade do host** no modelo do OpenSSH: impressão digital
   SHA-256, confirmação na primeira conexão e **recusa** quando a chave muda.
 - **Túneis locais** (`ssh -L`), multiplexados na sessão já aberta, escutando
@@ -93,7 +94,7 @@ comparável com a saída de `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` n
 servidor. Teste contra um container local ou uma VM sua.
 
 ```bash
-npm test               # 151 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
+npm test               # 161 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
 npm run test:electron  # app real: restrições da janela e a aba Arquivos de ponta a ponta
 ```
 

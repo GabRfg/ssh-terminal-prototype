@@ -2,7 +2,7 @@
 
 *[Arquitetura](arquitetura.md) · [Segurança](seguranca.md) · [Recursos](recursos.md) · [Armadilhas](armadilhas.md) · [Testes](testes.md) · [← README](../README.md)*
 
-**151 verificações em 15 arquivos**, mais dois testes que abrem o app de verdade.
+**161 verificações em 15 arquivos**, mais dois testes que abrem o app de verdade.
 
 Testar um cliente SSH esbarra num problema prático: quase tudo que importa
 acontece contra um servidor remoto, dentro do Electron, atrás de uma interface
@@ -37,6 +37,7 @@ não importam o Electron** — recebem o que precisam por parâmetro. Assim roda
 | `port-forwarder.test.js` | Validação de regras, 8 MiB atravessando com sha256 conferido, 12 conexões simultâneas, dados enviados antes de o canal abrir, porta ocupada, falha de canal isolada, liberação da porta ao fechar |
 | `renderer.profiles.test.js` | A interface de conexões salvas, num DOM mínimo montado a partir do `index.html` de verdade — inclusive que nenhuma senha chega a ela |
 | `renderer.profiles.test.js` (teclas) | Os atalhos de copiar e colar sobre o handler de teclas real do xterm — inclusive que **Ctrl+C e Ctrl+V não são interceptados** |
+| `renderer.profiles.test.js` (addons) | Ativação do Unicode 11, a recriação do WebGL ao perder o contexto com teto de tentativas, e a barra de busca inteira — inclusive que **Ctrl+F não é interceptado** |
 
 ---
 
@@ -118,6 +119,7 @@ verificadas desligando cada uma e confirmando que algum teste quebra:
 | A checagem do destino antes de gravar | `sftp.ssh.test.js` |
 | Trocar o `sftpHandler` içado de volta para `const` | `main-wiring.test.js` |
 | A checagem de quebra de linha no `paste-guard` | `paste-guard.test.js` |
+| O tratamento de `onContextLoss` do WebGL | `renderer.profiles.test.js` |
 
 O último é o mais ilustrativo: com a mutação aplicada, o `node --check`
 continuou passando — era erro de execução, não de sintaxe — e só o teste de

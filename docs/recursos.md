@@ -8,6 +8,56 @@ As armadilhas de biblioteca que moldaram este código estão em [Armadilhas](arm
 
 ---
 
+## Addons do xterm
+
+O `xterm.js` vem com o mínimo; três addons mudam bastante o uso diário. Todos
+carregam por `<script>` a partir do `node_modules`, como o `addon-fit` — nunca
+de CDN, pelo mesmo motivo do resto do app — então o CSP não muda.
+
+Cada um é carregado **depois** do `term.open()`, porque o WebGL precisa do
+elemento já no DOM, e cada um entra em `try/catch`: num ambiente sem GPU o
+terminal continua funcionando com o renderizador padrão em vez de a janela
+abrir em branco.
+
+**`addon-webgl`** — renderização por GPU, com ganho visível a olho nu em saída
+pesada (`cat` de arquivo grande, `tail -f` movimentado).
+
+**`addon-search`** — Ctrl+Shift+F abre uma barra no canto do terminal, com
+busca enquanto se digita, Enter e Shift+Enter para navegar, contagem
+`3/17`, e os botões `Aa` (diferenciar maiúsculas) e `.*` (expressão regular).
+A barra fica fora do fluxo (`position: absolute`) de propósito: ocupar espaço
+mudaria as dimensões do terminal e exigiria avisar o PTY a cada abertura.
+
+**`addon-unicode11`** — sem ele, CJK e emoji têm largura errada e a tela
+corrompe de verdade, porque o terminal e o programa remoto discordam de quantas
+colunas cada caractere ocupa. Depois de carregar,
+`term.unicode.activeVersion = '11'`.
+
+### A armadilha do WebGL
+
+É o detalhe que decide se esse addon é melhoria ou defeito. O navegador pode
+descartar o contexto WebGL a qualquer momento — troca de GPU, suspensão da
+máquina, driver reiniciando. Sem tratar `onContextLoss`, o terminal fica **em
+branco** e só volta reabrindo o app.
+
+Ao perder o contexto, o addon é descartado (o xterm volta sozinho a desenhar em
+DOM, então a tela nunca fica vazia enquanto isso) e uma nova instância é criada
+um segundo depois, com teto de três tentativas — um driver instável não pode
+virar laço de recriação.
+
+### Decisões — addons
+
+| Decisão | Por quê |
+| --- | --- |
+| Ctrl+Shift+F, e não Ctrl+F | No shell, Ctrl+F é `forward-char` do readline, e no tmux faz parte do prefixo. Mesmo critério do Ctrl+C: tecla que o processo remoto usa não é sequestrada |
+| Versões fixadas em 0.18.0, 0.15.0 e 0.8.0 | São as que declaram `peerDependencies` de `@xterm/xterm@^5.0.0`. As versões acima disso não declaram peer nenhum e miram uma linha do xterm que ainda não é estável |
+| Cada addon em `try/catch` próprio | Um ambiente sem GPU não pode impedir a busca de funcionar, nem vice-versa |
+| Teto de três tentativas na recriação do WebGL | Sem teto, um driver instável vira laço de `setTimeout` indefinido |
+| Expressão regular inválida não é erro do app | Enquanto a pessoa digita `[`, a regex é inválida — a borda vermelha comunica, e nada estoura no console |
+| A barra de busca é sobreposta, não empilhada | Mudar o tamanho do terminal exigiria um `fit()` e um `resize()` no PTY a cada abertura e fechamento da barra |
+
+---
+
 ## Copiar e colar
 
 O `xterm.js` não implementa área de transferência: ele entrega a seleção e

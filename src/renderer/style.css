@@ -242,6 +242,74 @@ body {
   height: 100%;
 }
 
+/* Barra de busca do terminal. Sobreposta ao canto superior direito para não
+   alterar as dimensões do terminal — mudar o tamanho exigiria um resize e,
+   com ele, avisar o PTY remoto. */
+.term-search {
+  position: absolute;
+  top: 10px;
+  right: 22px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  background-color: #21232b;
+  border: 1px solid #3e4451;
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.term-search-input {
+  background-color: #1e1f29;
+  border: 1px solid #6272a4;
+  border-radius: 4px;
+  padding: 4px 7px;
+  color: #f8f8f2;
+  font-size: 12px;
+  outline: none;
+  width: 190px;
+}
+
+.term-search-input:focus {
+  border-color: #ff79c6;
+}
+
+.term-search-input.no-match {
+  border-color: #ff5555;
+}
+
+.term-search-count {
+  color: #7f848e;
+  font-size: 11px;
+  min-width: 54px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.term-search-btn {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: #abb2bf;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 6px;
+  cursor: pointer;
+  min-width: 24px;
+}
+
+.term-search-btn:hover {
+  background-color: #2c2f3a;
+  color: #f8f8f2;
+}
+
+.term-search-btn[aria-pressed="true"] {
+  background-color: #3e4451;
+  border-color: #6272a4;
+  color: #f8f8f2;
+}
+
 /* ---------------------------------------------------------------------------
    Painel de preferências
    --------------------------------------------------------------------------- */

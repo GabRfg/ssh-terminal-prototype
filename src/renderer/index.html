@@ -92,7 +92,27 @@
 
     <!-- Painel 1: renderização do terminal xterm.js -->
     <main class="panel" id="panelTerminal" role="tabpanel" aria-labelledby="tabTerminal">
-      <div class="terminal-wrapper" id="terminalContainer"></div>
+      <div class="terminal-wrapper" id="terminalContainer">
+        <!-- Barra de busca do addon-search. Fica fora do fluxo (position:
+             absolute) de propósito: ocupar espaço mudaria as dimensões do
+             terminal e exigiria avisar o PTY a cada abertura. -->
+        <div class="term-search hidden" id="termSearch" role="search">
+          <input type="text" class="term-search-input" id="termSearchInput"
+                 placeholder="Buscar no hist&oacute;rico" aria-label="Buscar no hist&oacute;rico"
+                 autocomplete="off" spellcheck="false">
+          <span class="term-search-count" id="termSearchCount"></span>
+          <button type="button" class="term-search-btn" id="termSearchPrev"
+                  title="Anterior (Shift+Enter)" aria-label="Anterior">&#9650;</button>
+          <button type="button" class="term-search-btn" id="termSearchNext"
+                  title="Pr&oacute;ximo (Enter)" aria-label="Pr&oacute;ximo">&#9660;</button>
+          <button type="button" class="term-search-btn" id="termSearchCase"
+                  title="Diferenciar mai&uacute;sculas" aria-pressed="false">Aa</button>
+          <button type="button" class="term-search-btn" id="termSearchRegex"
+                  title="Express&atilde;o regular" aria-pressed="false">.*</button>
+          <button type="button" class="term-search-btn" id="termSearchClose"
+                  title="Fechar (Esc)" aria-label="Fechar">&#10005;</button>
+        </div>
+      </div>
     </main>
 
     <!-- Painel 2: túneis (port forwarding local, equivalente ao ssh -L) -->
@@ -433,6 +453,12 @@
        Builds UMD: expõem os globais Terminal e FitAddon.FitAddon. -->
   <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <!-- Carregados do node_modules como o addon-fit, e não de CDN: baixar código
+       executável pela rede sem verificação de integridade é a mesma classe de
+       problema que a verificação de host resolve. Mantém o CSP como está. -->
+  <script src="../../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+  <script src="../../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
+  <script src="../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
   <script src="renderer.js"></script>
   <script src="sftp-panel.js"></script>
 </body>

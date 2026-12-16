@@ -84,6 +84,164 @@ document.addEventListener('DOMContentLoaded', () => {
   term.open(terminalContainer);
   fitAddon.fit();
 
+  // --- Addons opcionais -------------------------------------------------
+  //
+  // Os três são carregados depois do `term.open()`, porque o WebGL precisa do
+  // elemento já no DOM. Cada um entra em try/catch e numa função própria: se
+  // um ambiente não tiver GPU, o terminal continua funcionando com o
+  // renderizador padrão em vez de a janela abrir em branco.
+
+  let searchAddon = null;
+
+  /**
+   * O renderizador por GPU. Ganho grande em saída pesada (`cat` de arquivo
+   * grande, `tail -f` movimentado).
+   *
+   * O detalhe que decide se isso é melhoria ou defeito: o navegador pode
+   * descartar o contexto WebGL a qualquer momento (troca de GPU, suspensão,
+   * driver reiniciando). Sem tratar `onContextLoss`, o terminal fica em branco
+   * e só volta reabrindo o app. Ao perder o contexto, o addon é descartado — o
+   * xterm volta sozinho para o renderizador em DOM — e tentamos recriá-lo.
+   */
+  let webglTentativas = 0;
+  function loadWebgl() {
+    if (typeof WebglAddon === 'undefined') return;
+    if (webglTentativas >= 3) return;  // teto: nunca virar laço de recriação
+    webglTentativas++;
+
+    try {
+      const addon = new WebglAddon.WebglAddon();
+      addon.onContextLoss(() => {
+        addon.dispose();
+        // Sem o addon o xterm já voltou a desenhar em DOM, então a tela nunca
+        // fica em branco enquanto a recriação não acontece.
+        setTimeout(loadWebgl, 1000);
+      });
+      term.loadAddon(addon);
+    } catch (err) {
+      console.warn('WebGL indisponível, seguindo com o renderizador padrão:', err.message);
+    }
+  }
+  loadWebgl();
+
+  // Unicode 11: sem isso, CJK e emoji têm largura errada e a tela corrompe de
+  // verdade, porque o terminal e o programa remoto discordam de quantas
+  // colunas cada caractere ocupa.
+  try {
+    if (typeof Unicode11Addon !== 'undefined') {
+      term.loadAddon(new Unicode11Addon.Unicode11Addon());
+      term.unicode.activeVersion = '11';
+    }
+  } catch (err) {
+    console.warn('Unicode 11 indisponível:', err.message);
+  }
+
+  try {
+    if (typeof SearchAddon !== 'undefined') {
+      searchAddon = new SearchAddon.SearchAddon();
+      term.loadAddon(searchAddon);
+    }
+  } catch (err) {
+    console.warn('Busca indisponível:', err.message);
+  }
+
+  // --- Barra de busca ---------------------------------------------------
+  const search = {
+    bar: document.getElementById('termSearch'),
+    input: document.getElementById('termSearchInput'),
+    count: document.getElementById('termSearchCount'),
+    prev: document.getElementById('termSearchPrev'),
+    next: document.getElementById('termSearchNext'),
+    caseBtn: document.getElementById('termSearchCase'),
+    regexBtn: document.getElementById('termSearchRegex'),
+    close: document.getElementById('termSearchClose'),
+  };
+
+  // As cores das marcações seguem a paleta do app. `matchOverviewRuler` e
+  // `activeMatchColorOverviewRuler` são obrigatórias na tipagem do addon.
+  const SEARCH_DECORATIONS = {
+    matchBackground: '#4d5566',
+    matchOverviewRuler: '#6272a4',
+    activeMatchBackground: '#528bff',
+    activeMatchColorOverviewRuler: '#528bff',
+  };
+
+  function searchOptions(incremental) {
+    return {
+      regex: search.regexBtn.getAttribute('aria-pressed') === 'true',
+      caseSensitive: search.caseBtn.getAttribute('aria-pressed') === 'true',
+      incremental: Boolean(incremental),
+      decorations: SEARCH_DECORATIONS,
+    };
+  }
+
+  function runSearch(direction, incremental) {
+    if (!searchAddon) return;
+    const termo = search.input.value;
+    if (!termo) {
+      searchAddon.clearDecorations();
+      search.count.textContent = '';
+      search.input.classList.remove('no-match');
+      return;
+    }
+
+    let achou = false;
+    try {
+      achou = direction === 'prev'
+        ? searchAddon.findPrevious(termo, searchOptions(incremental))
+        : searchAddon.findNext(termo, searchOptions(incremental));
+    } catch (err) {
+      // Expressão regular inválida enquanto a pessoa ainda digita é normal,
+      // não é erro do app: a borda vermelha já comunica isso.
+      achou = false;
+    }
+    search.input.classList.toggle('no-match', !achou);
+  }
+
+  if (searchAddon && searchAddon.onDidChangeResults) {
+    searchAddon.onDidChangeResults(({ resultIndex, resultCount }) => {
+      search.count.textContent = resultCount > 0
+        ? `${resultIndex + 1}/${resultCount}`
+        : (search.input.value ? 'nenhum' : '');
+    });
+  }
+
+  function openSearch() {
+    search.bar.classList.remove('hidden');
+    search.input.focus();
+    search.input.select();
+    if (search.input.value) runSearch('next', true);
+  }
+
+  function closeSearch() {
+    search.bar.classList.add('hidden');
+    search.input.classList.remove('no-match');
+    search.count.textContent = '';
+    if (searchAddon) searchAddon.clearDecorations();
+    term.focus();
+  }
+
+  search.input.addEventListener('input', () => runSearch('next', true));
+  search.input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runSearch(event.shiftKey ? 'prev' : 'next', false);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSearch();
+    }
+  });
+  search.next.addEventListener('click', () => runSearch('next', false));
+  search.prev.addEventListener('click', () => runSearch('prev', false));
+  search.close.addEventListener('click', closeSearch);
+  for (const botao of [search.caseBtn, search.regexBtn]) {
+    botao.addEventListener('click', () => {
+      botao.setAttribute('aria-pressed', botao.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+      runSearch('next', true);
+      search.input.focus();
+    });
+  }
+
   // Mensagem inicial de boas-vindas no terminal
   term.writeln('\x1b[1;36m=== Protótipo de Terminal SSH (Electron + ssh2 + xterm.js) ===\x1b[0m');
   term.writeln('Informe os dados de conexão acima e clique em \x1b[1;32mConectar\x1b[0m.\r\n');
@@ -154,6 +312,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (ctrl && event.shiftKey && (key === 'V' || key === 'v')) {
       pasteIntoTerminal();
+      return false;
+    }
+    // Ctrl+Shift+F, e não Ctrl+F: no shell, Ctrl+F é `forward-char` do
+    // readline, e no tmux faz parte do prefixo. Mesmo critério do Ctrl+C.
+    if (ctrl && event.shiftKey && (key === 'F' || key === 'f')) {
+      openSearch();
       return false;
     }
     if (ctrl && !event.shiftKey && key === 'Insert') {

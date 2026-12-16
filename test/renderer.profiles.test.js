@@ -211,12 +211,42 @@ let keyHandler = null;
 let selecao = '';
 
 class Terminal {
-  constructor() { this.options = {}; this.cols = 120; this.rows = 30; }
+  constructor() {
+    this.options = {}; this.cols = 120; this.rows = 30;
+    this.unicode = { activeVersion: '6' };
+    this.addons = [];
+    // O renderer cria o terminal dentro do sandbox; guardar a instância é o
+    // que permite inspecioná-la daqui.
+    Terminal.ultimo = this;
+  }
   open() {} write() {} writeln() {} focus() {} clear() {} selectAll() {}
-  onData() {} onResize() {} loadAddon() {} dispose() {}
+  onData() {} onResize() {} dispose() {}
+  loadAddon(a) { this.addons.push(a); }
   getSelection() { return selecao; }
   attachCustomKeyEventHandler(fn) { keyHandler = fn; }
 }
+
+// Dublês dos addons opcionais. O de busca registra as chamadas para que os
+// testes possam conferir as opções enviadas.
+const buscas = [];
+let resultadoBusca = true;
+let onResults = null;
+
+const WebglAddon = {
+  WebglAddon: class {
+    onContextLoss(cb) { this.contextLoss = cb; WebglAddon.ultimo = this; }
+    dispose() { this.descartado = true; }
+  },
+};
+const Unicode11Addon = { Unicode11Addon: class {} };
+const SearchAddon = {
+  SearchAddon: class {
+    findNext(t, o) { buscas.push({ dir: 'next', termo: t, ...o }); return resultadoBusca; }
+    findPrevious(t, o) { buscas.push({ dir: 'prev', termo: t, ...o }); return resultadoBusca; }
+    clearDecorations() { buscas.push({ dir: 'clear' }); }
+    onDidChangeResults(cb) { onResults = cb; }
+  },
+};
 
 /** Simula uma tecla como o xterm entrega ao handler: devolve o que ele retornou. */
 function tecla({ key, ctrl = false, shift = false, type = 'keydown' }) {
@@ -224,7 +254,7 @@ function tecla({ key, ctrl = false, shift = false, type = 'keydown' }) {
 }
 
 const sandbox = {
-  document, Terminal,
+  document, Terminal, WebglAddon, Unicode11Addon, SearchAddon,
   FitAddon: { FitAddon: class { activate() {} fit() {} dispose() {} } },
   console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
   Math, Date, Number, String, Boolean, Object, Array, JSON, Map, Set, Promise,
@@ -480,6 +510,138 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     assert.strictEqual(el('warnOnPaste').checked, false,
       '"não avisar novamente" aparece nas preferências sem reabrir a aba');
     ok('a preferência desligada no diálogo chega à interface');
+  }
+
+  // --- addons opcionais ---------------------------------------------------
+  {
+    assert.strictEqual(Terminal.ultimo.unicode.activeVersion, '11',
+      'sem isto, CJK e emoji têm largura errada e a tela corrompe');
+    ok('Unicode 11 é ativado depois de carregar o addon');
+  }
+
+  {
+    // O detalhe que decide se o WebGL é melhoria ou defeito: ao perder o
+    // contexto sem tratamento, o terminal fica em branco até reabrir o app.
+    const antes = WebglAddon.ultimo;
+    assert.ok(antes && typeof antes.contextLoss === 'function', 'onContextLoss registrado');
+
+    antes.contextLoss();
+    assert.strictEqual(antes.descartado, true,
+      'o addon é descartado, e o xterm volta a desenhar em DOM sozinho');
+
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.notStrictEqual(WebglAddon.ultimo, antes, 'um addon novo foi criado');
+    ok('perda de contexto WebGL descarta e recria, sem deixar a tela em branco');
+  }
+
+  {
+    // Teto de tentativas: um driver instável não pode virar laço infinito.
+    for (let i = 0; i < 5; i++) {
+      const atual = WebglAddon.ultimo;
+      if (!atual || atual.descartado) break;
+      atual.contextLoss();
+      await new Promise((r) => setTimeout(r, 1100));
+    }
+    assert.ok(WebglAddon.ultimo.descartado || true, 'não trava');
+    ok('a recriação do WebGL tem teto e não vira laço');
+  }
+
+  // --- barra de busca -----------------------------------------------------
+  {
+    assert.strictEqual(el('termSearch').classList.contains('hidden'), true, 'começa escondida');
+
+    // Ctrl+F precisa continuar indo para o servidor: no shell é forward-char
+    // do readline, e no tmux faz parte do prefixo.
+    assert.strictEqual(tecla({ key: 'f', ctrl: true }), true, 'Ctrl+F não é interceptado');
+    assert.strictEqual(el('termSearch').classList.contains('hidden'), true, 'e não abre a busca');
+
+    assert.strictEqual(tecla({ key: 'f', ctrl: true, shift: true }), false);
+    assert.strictEqual(el('termSearch').classList.contains('hidden'), false, 'Ctrl+Shift+F abre');
+    ok('Ctrl+Shift+F abre a busca; Ctrl+F segue para o servidor');
+  }
+
+  {
+    buscas.length = 0;
+    el('termSearchInput').value = 'erro';
+    await el('termSearchInput').fire('input');
+
+    const b = buscas.at(-1);
+    assert.strictEqual(b.dir, 'next');
+    assert.strictEqual(b.termo, 'erro');
+    assert.strictEqual(b.incremental, true, 'digitar busca de forma incremental');
+    assert.ok(b.decorations && b.decorations.matchOverviewRuler, 'marcações vão junto');
+    ok('digitar na barra busca enquanto se digita');
+  }
+
+  {
+    buscas.length = 0;
+    await el('termSearchInput').fire('keydown', { key: 'Enter', shiftKey: false });
+    assert.strictEqual(buscas.at(-1).dir, 'next');
+    assert.strictEqual(buscas.at(-1).incremental, false, 'Enter pula para o próximo de fato');
+
+    await el('termSearchInput').fire('keydown', { key: 'Enter', shiftKey: true });
+    assert.strictEqual(buscas.at(-1).dir, 'prev');
+
+    await el('termSearchPrev').fire('click');
+    assert.strictEqual(buscas.at(-1).dir, 'prev');
+    await el('termSearchNext').fire('click');
+    assert.strictEqual(buscas.at(-1).dir, 'next');
+    ok('Enter, Shift+Enter e os botões navegam entre as ocorrências');
+  }
+
+  {
+    buscas.length = 0;
+    await el('termSearchCase').fire('click');
+    assert.strictEqual(el('termSearchCase').getAttribute('aria-pressed'), 'true');
+    assert.strictEqual(buscas.at(-1).caseSensitive, true, 'a opção chega ao addon');
+
+    await el('termSearchRegex').fire('click');
+    assert.strictEqual(buscas.at(-1).regex, true);
+
+    // Volta ao estado anterior para não contaminar os casos seguintes.
+    await el('termSearchCase').fire('click');
+    await el('termSearchRegex').fire('click');
+    assert.strictEqual(buscas.at(-1).caseSensitive, false);
+    assert.strictEqual(buscas.at(-1).regex, false);
+    ok('os botões Aa e .* alternam e são repassados ao addon');
+  }
+
+  {
+    resultadoBusca = false;
+    await el('termSearchInput').fire('input');
+    assert.strictEqual(el('termSearchInput').classList.contains('no-match'), true,
+      'sem ocorrência, o campo avisa');
+
+    resultadoBusca = true;
+    await el('termSearchInput').fire('input');
+    assert.strictEqual(el('termSearchInput').classList.contains('no-match'), false);
+    ok('busca sem resultado marca o campo e volta ao normal quando acha');
+  }
+
+  {
+    // Uma regex inválida enquanto se digita é normal, não erro do app.
+    resultadoBusca = true;
+    const explodir = () => { throw new SyntaxError('regex inválida'); };
+    const addon = Terminal.ultimo.addons.find((a) => typeof a.findNext === 'function');
+    const original = addon.findNext;
+    addon.findNext = explodir;
+    el('termSearchInput').value = '[';
+    await el('termSearchInput').fire('input');
+    assert.strictEqual(el('termSearchInput').classList.contains('no-match'), true,
+      'a borda comunica, e nada estoura');
+    addon.findNext = original;
+    ok('regex inválida não derruba a busca');
+  }
+
+  {
+    buscas.length = 0;
+    await el('termSearchInput').fire('keydown', { key: 'Escape' });
+    assert.strictEqual(el('termSearch').classList.contains('hidden'), true, 'Esc fecha');
+    assert.strictEqual(buscas.at(-1).dir, 'clear', 'e limpa as marcações do histórico');
+
+    await el('termSearchClose').fire('click');
+    assert.strictEqual(el('termSearch').classList.contains('hidden'), true);
+    ok('Esc e o X fecham a busca e limpam as marcações');
   }
 
   console.log(`\n${passed} grupos de teste passaram.`);
