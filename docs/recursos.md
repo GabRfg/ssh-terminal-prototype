@@ -8,6 +8,35 @@ As armadilhas de biblioteca que moldaram este código estão em [Armadilhas](arm
 
 ---
 
+## Layout: rail de conexões
+
+A janela é dividida em duas colunas. O **rail** de 240 px à esquerda responde
+"qual servidor": as conexões salvas, que antes viviam num `<select>` escondido
+na barra superior, com a bolinha verde na que está com sessão aberta. O rodapé
+do rail tem **Identidades** e **Preferências**. A **área de trabalho** à direita
+tem uma barra só — abas Terminal, Túneis e Arquivos à esquerda, estado da sessão
+e Desconectar à direita — e o rodapé de status.
+
+O formulário de conexão virou um painel como os outros, aberto por "Nova
+conexão" ou ao escolher um perfil. Antes ele ocupava ~92 px permanentes, mesmo
+depois de conectado, quando os campos já não serviam para nada.
+
+Três coisas diferentes deixaram de estar amontoadas: perfis (o rail),
+identidades de host (painel próprio, porque é segurança) e aparência
+(Preferências).
+
+### Decisões — layout
+
+| Decisão | Por quê |
+| --- | --- |
+| Os ids dos elementos não mudaram, só o lugar no DOM | `host`, `port`, `btnConnect` e companhia continuam os mesmos, então a reestruturação não tocou na lógica nem nos testes que já existiam. Só o `profileSelect` saiu, porque a lista do rail ocupa o lugar dele |
+| Conectar troca para o terminal sozinho | Ficar no painel de conexão depois de conectar não serve a ninguém |
+| A contagem de identidades vem da mesma carga da lista | Sem segunda chamada ao processo principal só para o número do rail |
+| O rodapé mostra os atalhos | Copiar, colar e buscar são recursos que ninguém encontra sem serem ditos. Um recurso que não se descobre não existe |
+| `.hidden` continua escopada por classe | Não há `.hidden` genérica neste CSS; cada elemento tem a sua regra. O `renderer-html.test.js` falha se alguém marcar um elemento como escondido sem escrever a regra — foi assim que a barra de busca nasceu permanentemente visível |
+
+---
+
 ## Addons do xterm
 
 O `xterm.js` vem com o mínimo; três addons mudam bastante o uso diário. Todos

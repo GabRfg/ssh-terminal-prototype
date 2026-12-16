@@ -86,7 +86,7 @@ comparable with the output of
 local container or a VM of your own.
 
 ```bash
-npm test               # 161 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
+npm test               # 173 checks: host identity, preferences, security, tunnels, SFTP, queues, IPC wiring
 npm run test:electron  # the real app: window restrictions and the Files tab end to end
 ```
 

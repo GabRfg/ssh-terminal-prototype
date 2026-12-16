@@ -10,7 +10,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const usernameInput = document.getElementById('username');
   const passwordInput = document.getElementById('password');
   const btnConnect = document.getElementById('btnConnect');
-  const profileSelect = document.getElementById('profileSelect');
+  const profileList = document.getElementById('profileList');
+  const profileEmpty = document.getElementById('profileEmpty');
+  const btnNewConnection = document.getElementById('btnNewConnection');
+  const tabIdentities = document.getElementById('tabIdentities');
+  const panelIdentities = document.getElementById('panelIdentities');
+  const panelConnect = document.getElementById('panelConnect');
+  const connectTitle = document.getElementById('connectTitle');
+  const identityCount = document.getElementById('identityCount');
   const btnSaveProfile = document.getElementById('btnSaveProfile');
   const btnDeleteProfile = document.getElementById('btnDeleteProfile');
   const profileNote = document.getElementById('profileNote');
@@ -246,13 +253,52 @@ document.addEventListener('DOMContentLoaded', () => {
   term.writeln('\x1b[1;36m=== Protótipo de Terminal SSH (Electron + ssh2 + xterm.js) ===\x1b[0m');
   term.writeln('Informe os dados de conexão acima e clique em \x1b[1;32mConectar\x1b[0m.\r\n');
 
+  // --- Rodapé de status -------------------------------------------------
+  const statusDims = document.getElementById('statusDims');
+  const statusUptime = document.getElementById('statusUptime');
+  let uptimeTimer = null;
+  let uptimeStart = 0;
+
+  function updateDims() {
+    statusDims.textContent = `${term.cols}×${term.rows}`;
+  }
+
+  function formatUptime(ms) {
+    const total = Math.floor(ms / 1000);
+    const h = String(Math.floor(total / 3600)).padStart(2, '0');
+    const m = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+    const s = String(total % 60).padStart(2, '0');
+    return `${h}:${m}:${s}`;
+  }
+
+  function startUptime() {
+    if (uptimeTimer) return;
+    uptimeStart = Date.now();
+    statusUptime.textContent = '00:00:00';
+    statusUptime.classList.remove('hidden');
+    uptimeTimer = setInterval(() => {
+      statusUptime.textContent = formatUptime(Date.now() - uptimeStart);
+    }, 1000);
+  }
+
+  function stopUptime() {
+    if (uptimeTimer) {
+      clearInterval(uptimeTimer);
+      uptimeTimer = null;
+    }
+    statusUptime.classList.add('hidden');
+  }
+
   // Redimensionamento sincronizado
   function handleResize() {
     fitAddon.fit();
+    updateDims();
     if (window.terminalAPI) {
       window.terminalAPI.resize(term.cols, term.rows);
     }
   }
+
+  updateDims();
 
   window.addEventListener('resize', handleResize);
 
@@ -362,11 +408,18 @@ document.addEventListener('DOMContentLoaded', () => {
       btnConnect.disabled = true;
       btnDisconnect.disabled = false;
       setTunnelsAvailable(true);
+      startUptime();
+      connectedProfileId = selectedProfileId;
+      renderProfiles();
+      showTab('terminal');
       term.focus();
     } else if (state === 'disconnected' || state === 'error' || state === 'hostkey-rejected' || state === 'closed') {
       btnConnect.disabled = false;
       btnDisconnect.disabled = true;
       setTunnelsAvailable(false);
+      stopUptime();
+      connectedProfileId = '';
+      renderProfiles();
     } else if (state === 'connecting') {
       btnConnect.disabled = true;
       btnDisconnect.disabled = false;
@@ -431,26 +484,78 @@ document.addEventListener('DOMContentLoaded', () => {
     profileNote.className = 'profile-note hidden';
   }
 
+  /** Qual perfil está com sessão aberta, para a bolinha verde do rail. */
+  let connectedProfileId = '';
+
   function renderProfiles() {
-    profileSelect.replaceChildren();
-
-    const novo = document.createElement('option');
-    novo.value = '';
-    novo.textContent = '— nova conexão —';
-    profileSelect.appendChild(novo);
-
-    for (const p of profiles) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      // textContent: o nome foi digitado pelo usuário, mas passa por aqui
-      // de qualquer forma.
-      opt.textContent = p.name;
-      profileSelect.appendChild(opt);
+    if (!profiles.some((p) => p.id === selectedProfileId)) {
+      selectedProfileId = '';
     }
 
-    profileSelect.value = profiles.some((p) => p.id === selectedProfileId) ? selectedProfileId : '';
-    selectedProfileId = profileSelect.value;
+    profileList.replaceChildren();
+    profileEmpty.classList.toggle('hidden', profiles.length > 0);
+
+    for (const p of profiles) {
+      const item = document.createElement('li');
+
+      const botao = document.createElement('button');
+      botao.type = 'button';
+      botao.className = 'rail-entry';
+      if (p.id === selectedProfileId) botao.classList.add('selected');
+      if (p.id === connectedProfileId) botao.classList.add('connected');
+      botao.dataset.profileId = p.id;
+
+      const topo = document.createElement('div');
+      topo.className = 'rail-entry-top';
+
+      const dot = document.createElement('span');
+      dot.className = 'rail-dot';
+
+      const nome = document.createElement('span');
+      nome.className = 'rail-entry-name';
+      // textContent em tudo: o nome e o host foram digitados pelo usuário,
+      // mas passam por aqui de qualquer forma.
+      nome.textContent = p.name;
+
+      topo.append(dot, nome);
+
+      const alvo = document.createElement('span');
+      alvo.className = 'rail-entry-target';
+      alvo.textContent = `${p.username}@${p.host}:${p.port}`;
+
+      botao.append(topo, alvo);
+      botao.addEventListener('click', () => selectProfile(p.id));
+
+      item.appendChild(botao);
+      profileList.appendChild(item);
+    }
+
     btnDeleteProfile.disabled = !selectedProfileId;
+  }
+
+  /**
+   * Escolher um perfil preenche os campos e abre o painel de conexão. É o que
+   * o `change` do antigo <select> fazia, agora disparado pela lista do rail.
+   */
+  function selectProfile(id) {
+    selectedProfileId = id;
+    clearProfileNote();
+
+    const profile = profiles.find((p) => p.id === id);
+    if (profile) {
+      hostInput.value = profile.host;
+      portInput.value = String(profile.port);
+      usernameInput.value = profile.username;
+      // A senha é o único campo que sobra para digitar; o foco vai para ela.
+      passwordInput.value = '';
+      connectTitle.textContent = profile.name;
+    } else {
+      connectTitle.textContent = 'Nova conexão';
+    }
+
+    renderProfiles();
+    showTab('connect');
+    passwordInput.focus();
   }
 
   async function loadProfiles() {
@@ -504,20 +609,17 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  profileSelect.addEventListener('change', () => {
-    selectedProfileId = profileSelect.value;
-    btnDeleteProfile.disabled = !selectedProfileId;
+  btnNewConnection.addEventListener('click', () => {
+    selectedProfileId = '';
     clearProfileNote();
-
-    const profile = profiles.find((p) => p.id === selectedProfileId);
-    if (!profile) return;
-
-    hostInput.value = profile.host;
-    portInput.value = String(profile.port);
-    usernameInput.value = profile.username;
-    // A senha é o único campo que sobra para digitar; o foco vai para ela.
+    hostInput.value = '';
+    portInput.value = '22';
+    usernameInput.value = '';
     passwordInput.value = '';
-    passwordInput.focus();
+    connectTitle.textContent = 'Nova conexão';
+    renderProfiles();
+    showTab('connect');
+    hostInput.focus();
   });
 
   btnSaveProfile.addEventListener('click', async () => {
@@ -549,7 +651,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       selectedProfileId = res.profile.id;
       await loadProfiles();
-      profileSelect.value = selectedProfileId;
+      connectTitle.textContent = res.profile.name;
       showProfileNote(`Perfil "${res.profile.name}" salvo.`);
     } finally {
       btnSaveProfile.disabled = false;
@@ -743,6 +845,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     hostsList.replaceChildren();
     hostsEmpty.classList.toggle('hidden', res.hosts.length > 0);
+    identityCount.textContent = String(res.hosts.length);
+    identityCount.classList.toggle('hidden', res.hosts.length === 0);
 
     const ordenados = [...res.hosts].sort((a, b) => a.hostId.localeCompare(b.hostId));
     for (const host of ordenados) {
@@ -791,6 +895,11 @@ document.addEventListener('DOMContentLoaded', () => {
     terminal: [tabTerminal, panelTerminal],
     tunnels: [tabTunnels, panelTunnels],
     files: [tabFiles, panelFiles],
+    // Estes três não vivem na barra de abas: conexão é o botão do rail,
+    // identidades e preferências são os itens do rodapé do rail. O mecanismo
+    // de troca é o mesmo.
+    connect: [btnNewConnection, panelConnect],
+    identities: [tabIdentities, panelIdentities],
     options: [tabOptions, panelOptions],
   };
 
@@ -809,6 +918,7 @@ document.addEventListener('DOMContentLoaded', () => {
       term.focus();
     } else if (which === 'options') {
       ensurePreview();
+    } else if (which === 'identities') {
       loadKnownHosts();
     } else if (which === 'files') {
       // sftp-panel.js carrega as pastas na primeira visita.
@@ -820,6 +930,7 @@ document.addEventListener('DOMContentLoaded', () => {
   tabTunnels.addEventListener('click', () => showTab('tunnels'));
   tabFiles.addEventListener('click', () => showTab('files'));
   tabOptions.addEventListener('click', () => showTab('options'));
+  tabIdentities.addEventListener('click', () => showTab('identities'));
 
   /*
   =========================================================================

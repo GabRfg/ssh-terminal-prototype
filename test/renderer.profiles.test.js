@@ -53,6 +53,7 @@ class Element {
     this.disabled = false;
     this.checked = false;
     this.type = '';
+    this.dataset = {};
   }
 
   set className(v) { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); }
@@ -105,6 +106,20 @@ class Element {
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
+
+/**
+ * As entradas do rail: cada <li> tem um <button> com o perfil. Reconsultadas
+ * a cada chamada, porque renderProfiles() recria a lista inteira.
+ */
+function railEntries() {
+  return el('profileList').children.map((li) => li.children[0]);
+}
+
+async function pickProfile(id) {
+  const botao = railEntries().find((b) => b.dataset.profileId === id);
+  assert.ok(botao, `o perfil ${id} não está no rail`);
+  await botao.fire('click');
+}
 
 /** Nós a partir do index.html real: tag, classes e atributos iniciais. */
 function nodesFromHtml() {
@@ -183,6 +198,15 @@ const terminalAPI = {
   resetSettings: record('resetSettings', {
     settings: REAL_SETTINGS, xterm: toXtermOptions(REAL_SETTINGS),
   }),
+
+  knownHosts: record('knownHosts', () => ({
+    ok: true,
+    hosts: [
+      { hostId: 'vps.exemplo.com:2222', keyType: 'ssh-ed25519', fingerprint: 'SHA256:aaa', acceptedAt: '2026-11-02T10:00:00Z' },
+      { hostId: '10.0.0.5:22', keyType: 'ssh-ed25519', fingerprint: 'SHA256:bbb', acceptedAt: '2026-11-09T10:00:00Z' },
+    ],
+  })),
+  forgetHostId: record('forgetHostId', { ok: true }),
 
   listProfiles: record('listProfiles', () => ({ ok: true, profiles: stored })),
   saveProfile: record('saveProfile', (p) => ({
@@ -295,26 +319,28 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     ok('não existe caixa de salvar senha nem conexão por perfil');
   }
 
-  // --- a lista chega e vira opções ----------------------------------------
+  // --- a lista chega e vira as entradas do rail ---------------------------
   {
     assert.ok(lastCall('listProfiles'), 'pediu os perfis ao abrir');
 
-    const opcoes = el('profileSelect').children.map((o) => ({ value: o.value, text: o.textContent }));
+    const entradas = railEntries().map((b) => ({
+      id: b.dataset.profileId,
+      nome: b.children[0].children[1].textContent,
+      alvo: b.children[1].textContent,
+    }));
     // O renderer não reordena: mostra na ordem em que o processo principal
     // mandou, que é onde a ordenação acontece.
-    assert.deepStrictEqual(opcoes, [
-      { value: '', text: '— nova conexão —' },
-      { value: 'p1', text: 'VPS' },
-      { value: 'p2', text: 'Lab' },
+    assert.deepStrictEqual(entradas, [
+      { id: 'p1', nome: 'VPS', alvo: 'deploy@vps.exemplo.com:2222' },
+      { id: 'p2', nome: 'Lab', alvo: 'root@10.0.0.5:22' },
     ], 'ordem do processo principal, sem marca de senha');
     assert.strictEqual(el('btnDeleteProfile').disabled, true, 'nada selecionado, nada a esquecer');
-    ok('perfis viram opções, sem qualquer marca de senha guardada');
+    ok('perfis viram entradas do rail, sem qualquer marca de senha guardada');
   }
 
   // --- selecionar preenche os campos --------------------------------------
   {
-    el('profileSelect').value = 'p1';
-    await el('profileSelect').fire('change');
+    await pickProfile('p1');
 
     assert.strictEqual(el('host').value, 'vps.exemplo.com');
     assert.strictEqual(el('port').value, '2222');
@@ -370,8 +396,7 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
 
   // --- novo perfil a partir dos campos ------------------------------------
   {
-    el('profileSelect').value = '';
-    await el('profileSelect').fire('change');
+    await el('btnNewConnection').fire('click');
     el('host').value = 'novo.exemplo.com';
     el('port').value = '22';
     el('username').value = 'ana';
@@ -414,8 +439,7 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
 
   // --- esquecer -----------------------------------------------------------
   {
-    el('profileSelect').value = 'p2';
-    await el('profileSelect').fire('change');
+    await pickProfile('p2');
     await el('btnDeleteProfile').fire('click');
 
     assert.deepStrictEqual(lastCall('deleteProfile').args, ['p2']);
@@ -642,6 +666,75 @@ const lastCall = (name) => [...calls].reverse().find((c) => c.name === name);
     await el('termSearchClose').fire('click');
     assert.strictEqual(el('termSearch').classList.contains('hidden'), true);
     ok('Esc e o X fecham a busca e limpam as marcações');
+  }
+
+  // --- o rail ------------------------------------------------------------
+  {
+    await el('btnNewConnection').fire('click');
+    assert.strictEqual(el('host').value, '', 'nova conexão limpa o host');
+    assert.strictEqual(el('port').value, '22', 'e volta a porta padrão');
+    assert.strictEqual(el('username').value, '');
+    assert.strictEqual(el('password').value, '');
+    assert.strictEqual(el('connectTitle').textContent, 'Nova conexão');
+    assert.strictEqual(el('panelConnect').classList.contains('hidden'), false,
+      'o painel de conexão abre');
+    assert.strictEqual(el('btnDeleteProfile').disabled, true, 'sem perfil, nada a esquecer');
+    assert.strictEqual(railEntries().filter((b) => b.classList.contains('selected')).length, 0);
+    ok('"Nova conexão" limpa os campos e abre o painel de conexão');
+  }
+
+  {
+    await pickProfile('p1');
+    const linha = railEntries().find((b) => b.dataset.profileId === 'p1');
+    assert.strictEqual(linha.classList.contains('selected'), true, 'a linha fica marcada');
+    assert.strictEqual(el('connectTitle').textContent, 'VPS', 'o título vira o nome do perfil');
+    assert.strictEqual(el('panelConnect').classList.contains('hidden'), false);
+    assert.strictEqual(el('password').value, '', 'a senha continua em branco');
+    ok('escolher um perfil no rail marca a linha e abre a conexão preenchida');
+  }
+
+  {
+    // Conectar leva para o terminal e acende a bolinha da linha certa.
+    listeners.status({ status: 'connected', message: 'Conectado' });
+    await tick();
+
+    assert.strictEqual(el('panelTerminal').classList.contains('hidden'), false,
+      'conectar troca para o terminal sozinho');
+    const conectadas = railEntries().filter((b) => b.classList.contains('connected'));
+    assert.deepStrictEqual(conectadas.map((b) => b.dataset.profileId), ['p1'],
+      'só a linha conectada acende');
+    assert.strictEqual(el('statusUptime').classList.contains('hidden'), false,
+      'o cronômetro aparece');
+    assert.match(el('statusDims').textContent, /^\d+×\d+$/, 'as dimensões aparecem');
+    ok('conectar troca para o terminal, acende a linha e liga o cronômetro');
+  }
+
+  {
+    listeners.status({ status: 'disconnected', message: 'Desconectado' });
+    await tick();
+    assert.strictEqual(railEntries().filter((b) => b.classList.contains('connected')).length, 0,
+      'a bolinha apaga');
+    assert.strictEqual(el('statusUptime').classList.contains('hidden'), true,
+      'e o cronômetro some');
+    ok('desconectar apaga a linha e esconde o cronômetro');
+  }
+
+  {
+    // Identidades é painel próprio: saiu de dentro das Preferências porque é
+    // segurança, não aparência.
+    assert.notStrictEqual(el('panelIdentities'), el('panelOptions'));
+
+    await el('tabIdentities').fire('click');
+    await tick();
+
+    assert.strictEqual(el('panelIdentities').classList.contains('hidden'), false);
+    assert.strictEqual(el('panelOptions').classList.contains('hidden'), true,
+      'abrir identidades não abre as preferências junto');
+    assert.ok(lastCall('knownHosts'), 'pediu as identidades ao processo principal');
+    assert.strictEqual(el('identityCount').textContent, '2', 'a contagem vai para o rail');
+    assert.strictEqual(el('identityCount').classList.contains('hidden'), false);
+    assert.strictEqual(el('hostsList').children.length, 2);
+    ok('Identidades é um painel próprio e sua contagem aparece no rail');
   }
 
   console.log(`\n${passed} grupos de teste passaram.`);

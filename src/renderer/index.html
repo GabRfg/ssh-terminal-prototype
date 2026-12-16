@@ -32,63 +32,97 @@
 </head>
 <body>
   <div class="app-container">
-    <!-- Barra superior de conexão -->
-    <header class="toolbar">
-      <div class="connection-form">
-        <div class="input-group profile">
-          <label for="profileSelect">Perfil:</label>
-          <select id="profileSelect" class="profile-select">
-            <option value="">— nova conexão —</option>
-          </select>
-        </div>
+    <!-- Rail: responde "qual servidor". Os perfis salvos deixam de ser um
+         <select> escondido e viram a navegação principal. -->
+    <aside class="rail">
+      <div class="rail-head">
+        <span class="rail-title">SSH Terminal</span>
+        <span class="rail-sub">protótipo de estudo</span>
+      </div>
 
-        <div class="input-group">
-          <label for="host">Host:</label>
-          <input type="text" id="host" placeholder="ex: 192.168.1.100 ou servidor.com" value="localhost">
-        </div>
+      <div class="rail-new">
+        <button class="btn primary rail-new-btn" id="btnNewConnection">Nova conexão</button>
+      </div>
 
-        <div class="input-group port">
-          <label for="port">Porta:</label>
-          <input type="number" id="port" value="22" min="1" max="65535">
-        </div>
+      <h2 class="rail-label" id="railConnectionsLabel">Conexões</h2>
+      <ul class="rail-list" id="profileList" aria-labelledby="railConnectionsLabel"></ul>
+      <p class="rail-empty" id="profileEmpty">Nenhuma conexão salva ainda.</p>
 
-        <div class="input-group">
-          <label for="username">Usuário:</label>
-          <input type="text" id="username" placeholder="root ou deploy">
-        </div>
+      <div class="rail-spacer"></div>
 
-        <div class="input-group">
-          <label for="password">Senha:</label>
-          <input type="password" id="password" placeholder="••••••••">
-        </div>
+      <nav class="rail-foot" role="tablist" aria-label="Configurações">
+        <button class="rail-item" id="tabIdentities" role="tab" aria-selected="false"
+                aria-controls="panelIdentities">
+          <span class="rail-item-label">Identidades</span>
+          <span class="rail-count hidden" id="identityCount"></span>
+        </button>
+        <button class="rail-item" id="tabOptions" role="tab" aria-selected="false"
+                aria-controls="panelOptions">
+          <span class="rail-item-label">Preferências</span>
+        </button>
+      </nav>
+    </aside>
 
-        <div class="actions">
-          <button id="btnSaveProfile" class="btn">Salvar perfil</button>
-          <button id="btnDeleteProfile" class="btn danger" disabled>Esquecer</button>
-          <button id="btnConnect" class="btn primary">Conectar</button>
+    <!-- Área de trabalho: abas da sessão e o alvo numa barra só -->
+    <div class="workspace">
+      <header class="session-bar">
+        <nav class="tabs" role="tablist" aria-label="Sessão">
+          <button class="tab active" id="tabTerminal" role="tab" aria-selected="true"
+                  aria-controls="panelTerminal">Terminal</button>
+          <button class="tab" id="tabTunnels" role="tab" aria-selected="false"
+                  aria-controls="panelTunnels">Túneis <span class="tab-badge hidden" id="tunnelBadge"></span></button>
+          <button class="tab" id="tabFiles" role="tab" aria-selected="false"
+                  aria-controls="panelFiles">Arquivos <span class="tab-badge hidden" id="sftpBadge"></span></button>
+        </nav>
+
+        <div class="session-right">
+          <span class="status-indicator disconnected" id="statusIndicator"></span>
+          <span class="status-text" id="statusText">Pronto para conectar</span>
           <button id="btnDisconnect" class="btn danger" disabled>Desconectar</button>
         </div>
-      </div>
+      </header>
 
-      <p class="profile-note hidden" id="profileNote" role="status"></p>
+      <!-- Painel 0: a conexão, que saiu da barra superior -->
+      <main class="panel hidden" id="panelConnect" role="tabpanel" aria-label="Conexão">
+        <div class="connect-pane">
+          <h2 class="connect-title" id="connectTitle">Nova conexão</h2>
 
-      <div class="status-bar">
-        <span class="status-indicator disconnected" id="statusIndicator"></span>
-        <span class="status-text" id="statusText">Pronto para conectar</span>
-      </div>
-    </header>
+          <div class="connect-grid">
+            <label class="connect-field">
+              <span class="opt-label">Host</span>
+              <input type="text" class="opt-input" id="host"
+                     placeholder="ex: 192.168.1.100 ou servidor.com" value="localhost">
+            </label>
 
-    <!-- Abas: sessão de terminal e preferências -->
-    <nav class="tabs" role="tablist">
-      <button class="tab active" id="tabTerminal" role="tab" aria-selected="true"
-              aria-controls="panelTerminal">Terminal</button>
-      <button class="tab" id="tabTunnels" role="tab" aria-selected="false"
-              aria-controls="panelTunnels">Túneis <span class="tab-badge hidden" id="tunnelBadge"></span></button>
-      <button class="tab" id="tabFiles" role="tab" aria-selected="false"
-              aria-controls="panelFiles">Arquivos <span class="tab-badge hidden" id="sftpBadge"></span></button>
-      <button class="tab" id="tabOptions" role="tab" aria-selected="false"
-              aria-controls="panelOptions">Options</button>
-    </nav>
+            <label class="connect-field connect-field-port">
+              <span class="opt-label">Porta</span>
+              <input type="number" class="opt-input" id="port" value="22" min="1" max="65535">
+            </label>
+
+            <label class="connect-field">
+              <span class="opt-label">Usuário</span>
+              <input type="text" class="opt-input" id="username" placeholder="root ou deploy">
+            </label>
+
+            <label class="connect-field">
+              <span class="opt-label">Senha</span>
+              <input type="password" class="opt-input" id="password" placeholder="••••••••">
+            </label>
+          </div>
+
+          <p class="connect-hint">
+            A senha nunca é guardada: um perfil tem só nome, host, porta e usuário.
+          </p>
+
+          <div class="connect-actions">
+            <button id="btnConnect" class="btn primary">Conectar</button>
+            <button id="btnSaveProfile" class="btn">Salvar perfil</button>
+            <button id="btnDeleteProfile" class="btn danger" disabled>Esquecer</button>
+          </div>
+
+          <p class="profile-note hidden" id="profileNote" role="status"></p>
+        </div>
+      </main>
 
     <!-- Painel 1: renderização do terminal xterm.js -->
     <main class="panel" id="panelTerminal" role="tabpanel" aria-labelledby="tabTerminal">
@@ -98,17 +132,17 @@
              terminal e exigiria avisar o PTY a cada abertura. -->
         <div class="term-search hidden" id="termSearch" role="search">
           <input type="text" class="term-search-input" id="termSearchInput"
-                 placeholder="Buscar no hist&oacute;rico" aria-label="Buscar no hist&oacute;rico"
+                 placeholder="Buscar no histórico" aria-label="Buscar no histórico"
                  autocomplete="off" spellcheck="false">
           <span class="term-search-count" id="termSearchCount"></span>
           <button type="button" class="term-search-btn" id="termSearchPrev"
                   title="Anterior (Shift+Enter)" aria-label="Anterior">&#9650;</button>
           <button type="button" class="term-search-btn" id="termSearchNext"
-                  title="Pr&oacute;ximo (Enter)" aria-label="Pr&oacute;ximo">&#9660;</button>
+                  title="Próximo (Enter)" aria-label="Próximo">&#9660;</button>
           <button type="button" class="term-search-btn" id="termSearchCase"
-                  title="Diferenciar mai&uacute;sculas" aria-pressed="false">Aa</button>
+                  title="Diferenciar maiúsculas" aria-pressed="false">Aa</button>
           <button type="button" class="term-search-btn" id="termSearchRegex"
-                  title="Express&atilde;o regular" aria-pressed="false">.*</button>
+                  title="Expressão regular" aria-pressed="false">.*</button>
           <button type="button" class="term-search-btn" id="termSearchClose"
                   title="Fechar (Esc)" aria-label="Fechar">&#10005;</button>
         </div>
@@ -331,7 +365,7 @@
             </label>
 
             <label class="opt-row opt-row-switch">
-              <span class="opt-label">Avisar antes de colar v&aacute;rias linhas</span>
+              <span class="opt-label">Avisar antes de colar várias linhas</span>
               <input type="checkbox" class="opt-switch" id="warnOnPaste">
             </label>
 
@@ -342,6 +376,20 @@
           </div>
         </section>
 
+        <footer class="opt-footer">
+          <span class="opt-saved" id="optSaved"></span>
+          <button class="btn danger" id="btnResetOptions">Restaurar padrões</button>
+        </footer>
+
+      </div>
+    </main>
+
+
+    <!-- Painel: identidades de host. Saiu de dentro das Preferências porque
+         é segurança, não aparência — e porque remover uma identidade é a
+         única saída quando a chave de um servidor muda. -->
+    <main class="panel hidden" id="panelIdentities" role="tabpanel" aria-labelledby="tabIdentities">
+      <div class="options">
         <section class="opt-section">
           <h2 class="opt-title">Identidades de host registradas</h2>
           <p class="opt-note">
@@ -353,14 +401,25 @@
           <p class="hosts-empty" id="hostsEmpty">Nenhum host registrado ainda.</p>
           <ul class="hosts-list" id="hostsList"></ul>
         </section>
-
-        <footer class="opt-footer">
-          <span class="opt-saved" id="optSaved"></span>
-          <button class="btn danger" id="btnResetOptions">Restaurar padrões</button>
-        </footer>
-
       </div>
     </main>
+
+    <!-- Rodapé de status: onde todo terminal o coloca, e onde os atalhos
+         ficam descobríveis. Nada aqui vem do servidor. -->
+    <footer class="statusbar">
+      <span class="statusbar-keys">
+        <span class="statusbar-key">Ctrl+Shift+F</span> buscar
+        <span class="statusbar-key">Ctrl+Shift+V</span> colar
+        <span class="statusbar-key">Ctrl+Shift+C</span> copiar
+      </span>
+      <span class="statusbar-right">
+        <span class="statusbar-item" id="statusDims" title="Colunas por linhas">—</span>
+        <span class="statusbar-item">UTF-8</span>
+        <span class="statusbar-item">xterm-256color</span>
+        <span class="statusbar-item statusbar-time hidden" id="statusUptime">00:00:00</span>
+      </span>
+    </footer>
+    </div>
   </div>
 
   <!-- Confirmação da identidade do host no primeiro contato (trust on first use) -->

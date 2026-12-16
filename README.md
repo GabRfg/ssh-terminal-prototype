@@ -94,7 +94,7 @@ comparável com a saída de `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` n
 servidor. Teste contra um container local ou uma VM sua.
 
 ```bash
-npm test               # 161 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
+npm test               # 173 verificações: host, preferências, segurança, túneis, SFTP, filas, fiação do IPC
 npm run test:electron  # app real: restrições da janela e a aba Arquivos de ponta a ponta
 ```
 

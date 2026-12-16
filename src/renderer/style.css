@@ -14,8 +14,18 @@ body {
 
 .app-container {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   height: 100vh;
+  min-height: 0;
+}
+
+/* A workspace é a coluna que antes era o app-container inteiro. */
+.workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .toolbar {
@@ -96,7 +106,7 @@ body {
 
 .profile-note {
   font-size: 11px;
-  color: #6272a4;
+  color: #9aa5ce;
   padding: 6px 10px;
   border-left: 3px solid #6272a4;
   background-color: rgba(98, 114, 164, 0.12);
@@ -151,7 +161,7 @@ body {
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .status-indicator {
@@ -191,9 +201,6 @@ body {
 .tabs {
   display: flex;
   gap: 2px;
-  background-color: #21222c;
-  border-bottom: 1px solid #44475a;
-  padding: 0 12px;
   flex-shrink: 0;
 }
 
@@ -201,7 +208,7 @@ body {
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  color: #6272a4;
+  color: #9aa5ce;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.3px;
@@ -275,6 +282,12 @@ body {
   border-color: #ff79c6;
 }
 
+/* Não existe `.hidden` genérica neste CSS: cada uma é escopada à sua classe.
+   Sem esta regra a barra fica permanentemente visível. */
+.term-search.hidden {
+  display: none;
+}
+
 .term-search-input.no-match {
   border-color: #ff5555;
 }
@@ -338,7 +351,7 @@ body {
 
 .opt-note {
   font-size: 11px;
-  color: #6272a4;
+  color: #9aa5ce;
   margin-top: 8px;
 }
 
@@ -532,7 +545,7 @@ body {
   background: none;
   border: none;
   border-right: 1px solid #44475a;
-  color: #6272a4;
+  color: #9aa5ce;
   font-size: 11px;
   font-weight: 600;
   padding: 5px 13px;
@@ -665,7 +678,7 @@ body {
 }
 
 .tunnel-arrow {
-  color: #6272a4;
+  color: #9aa5ce;
   font-size: 14px;
   padding-bottom: 6px;
 }
@@ -701,7 +714,7 @@ body {
 
 .tunnel-empty {
   font-size: 12px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .tunnel-empty.hidden {
@@ -755,7 +768,7 @@ body {
 
 .tunnel-stats {
   font-size: 11px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .tunnel-error {
@@ -1279,13 +1292,13 @@ body {
 }
 
 .ic-lock {
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .pane-empty {
   padding: 18px 12px;
   font-size: 12px;
-  color: #6272a4;
+  color: #9aa5ce;
   text-align: center;
 }
 
@@ -1502,12 +1515,12 @@ body {
 .log-time {
   font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
   font-size: 11px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .log-ic {
   margin-top: 2px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .log-row.warn .log-ic { color: #ffb86c; }
@@ -1595,7 +1608,7 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .modal-hint.error {
@@ -1706,7 +1719,7 @@ body {
 .modal-hint {
   font-size: 12px;
   line-height: 1.6;
-  color: #6272a4;
+  color: #9aa5ce;
   margin-bottom: 12px;
 }
 
@@ -1742,7 +1755,7 @@ body {
 
 .hosts-empty {
   font-size: 12px;
-  color: #6272a4;
+  color: #9aa5ce;
 }
 
 .hosts-empty.hidden {
@@ -1788,7 +1801,7 @@ body {
 
 .host-meta {
   font-size: 11px;
-  color: #6272a4;
+  color: #9aa5ce;
   font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
   overflow-wrap: anywhere;
   user-select: all;
@@ -1796,4 +1809,321 @@ body {
 
 .modal-title.danger-title {
   color: #ff5555;
+}
+
+/* ---------------------------------------------------------------------------
+   Rodapé de status
+   --------------------------------------------------------------------------- */
+.statusbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  background-color: #21222c;
+  border-top: 1px solid #44475a;
+  font-size: 11px;
+  color: #9aa5ce;
+}
+
+.statusbar-keys {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.statusbar-keys .statusbar-key + .statusbar-key,
+.statusbar-keys .statusbar-key:not(:first-child) {
+  margin-left: 8px;
+}
+
+.statusbar-key {
+  font-family: 'Cascadia Mono', Consolas, Menlo, monospace;
+  color: #cdd3e3;
+}
+
+.statusbar-right {
+  margin-left: auto;
+  display: flex;
+  gap: 14px;
+}
+
+.statusbar-item {
+  font-family: 'Cascadia Mono', Consolas, Menlo, monospace;
+}
+
+.statusbar-time {
+  color: #50fa7b;
+}
+
+.statusbar-time.hidden {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Rail: conexões salvas e configurações
+   --------------------------------------------------------------------------- */
+.rail {
+  width: 240px;
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: #21222c;
+  border-right: 1px solid #44475a;
+}
+
+.rail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 14px 10px;
+}
+
+.rail-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: #f8f8f2;
+}
+
+.rail-sub {
+  font-size: 10px;
+  color: #9aa5ce;
+}
+
+.rail-new {
+  padding: 0 12px 12px;
+}
+
+.rail-new-btn {
+  width: 100%;
+}
+
+.rail-label {
+  margin: 0;
+  padding: 4px 14px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: #9aa5ce;
+  text-transform: uppercase;
+}
+
+.rail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.rail-empty {
+  margin: 2px 14px;
+  font-size: 11px;
+  color: #9aa5ce;
+}
+
+.rail-empty.hidden {
+  display: none;
+}
+
+/* Ocupa a sobra para empurrar Identidades e Preferências ao rodapé do rail. */
+.rail-spacer {
+  flex: 1;
+  min-height: 8px;
+}
+
+.rail-entry {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 5px 5px 0;
+  padding: 7px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+}
+
+.rail-entry:hover {
+  background-color: #2c2f3a;
+}
+
+.rail-entry.selected {
+  background-color: #323544;
+  border-left-color: #6272a4;
+}
+
+.rail-entry.connected {
+  border-left-color: #50fa7b;
+}
+
+.rail-entry-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rail-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #4a4d5e;
+  flex-shrink: 0;
+}
+
+.rail-entry.connected .rail-dot {
+  background-color: #50fa7b;
+}
+
+.rail-entry-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cdd3e3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-entry.selected .rail-entry-name {
+  color: #f8f8f2;
+}
+
+.rail-entry-target {
+  padding-left: 13px;
+  font-family: 'Cascadia Mono', Consolas, Menlo, monospace;
+  font-size: 10px;
+  color: #9aa5ce;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-top: 1px solid #44475a;
+}
+
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: none;
+  border-radius: 5px;
+  padding: 7px 10px;
+  color: #cdd3e3;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail-item:hover {
+  background-color: #2c2f3a;
+}
+
+.rail-item.active {
+  background-color: #323544;
+  color: #f8f8f2;
+}
+
+.rail-count {
+  margin-left: auto;
+  font-size: 10px;
+  color: #9aa5ce;
+}
+
+.rail-count.hidden {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Barra da sessão: abas à esquerda, alvo e desconectar à direita
+   --------------------------------------------------------------------------- */
+.session-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  height: 44px;
+  padding: 0 12px;
+  background-color: #282a36;
+  border-bottom: 1px solid #44475a;
+}
+
+.session-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.session-right .status-text {
+  font-size: 11px;
+  color: #9aa5ce;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Painel de conexão
+   --------------------------------------------------------------------------- */
+.connect-pane {
+  max-width: 620px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.connect-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #f8f8f2;
+}
+
+.connect-grid {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  gap: 12px;
+}
+
+.connect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.connect-field .opt-input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.connect-hint {
+  margin: 0;
+  font-size: 11px;
+  color: #9aa5ce;
+}
+
+.connect-actions {
+  display: flex;
+  gap: 8px;
 }
